@@ -66,3 +66,23 @@ def verify_image_records(
                         corrupted_count += 1
 
     return verified_records, corrupted_count
+
+
+def deduplicate_records(
+    records: List[Dict[str, str]]
+) -> Tuple[List[Dict[str, str]], List[Tuple[Dict[str, str], Dict[str, str]]]]:
+    seen_hashes: Dict[str, Dict[str, str]] = {}
+    deduplicated: List[Dict[str, str]] = []
+    duplicate_pairs: List[Tuple[Dict[str, str], Dict[str, str]]] = []
+
+    for record in records:
+        with open(record["file_path"], "rb") as f:
+            file_hash = hashlib.md5(f.read()).hexdigest()
+
+        if file_hash in seen_hashes:
+            duplicate_pairs.append((seen_hashes[file_hash], record))
+        else:
+            seen_hashes[file_hash] = record
+            deduplicated.append(record)
+
+    return deduplicated, duplicate_pairs
