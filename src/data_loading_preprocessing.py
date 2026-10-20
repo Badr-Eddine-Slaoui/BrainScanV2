@@ -135,3 +135,66 @@ def apply_noise(image: np.ndarray) -> np.ndarray:
 
 def apply_flip(image: np.ndarray, flip_mode: int = 1) -> np.ndarray:
     return cv2.flip(image, flip_mode)
+
+
+def stage_splits_with_augmentation(
+    splits: Dict[str, Tuple[List[str], List[str]]],
+    class_names: List[str],
+    staging_dir: str,
+) -> Dict[str, Dict[str, int]]:
+    if os.path.exists(staging_dir):
+        shutil.rmtree(staging_dir)
+
+    for split in ["train", "val", "test"]:
+        for c in class_names:
+            os.makedirs(os.path.join(staging_dir, split, c), exist_ok=True)
+
+    val_paths, val_labels = splits["val"]
+    for path, label in zip(val_paths, val_labels):
+        dest = os.path.join(staging_dir, "val", label, os.path.basename(path))
+        shutil.copy(path, dest)
+
+    test_paths, test_labels = splits["test"]
+    for path, label in zip(test_paths, test_labels):
+        dest = os.path.join(staging_dir, "test", label, os.path.basename(path))
+        shutil.copy(path, dest)
+
+    train_paths, train_labels = splits["train"]
+    max_class_count = max([train_labels.count(c) for c in class_names])
+
+    for path, label in zip(train_paths, train_labels):
+        dest = os.path.join(staging_dir, "train", label, os.path.basename(path))
+        shutil.copy(path, dest)
+
+    for c in class_names:
+        c_train_paths = [p for p, l in zip(train_paths, train_labels) if l == c]
+        current_count = len(c_train_paths)
+        needed = max_class_count - current_count
+        idx = 0
+        aug_idx = 0
+        while aug_idx < needed:
+            src = c_train_paths[idx % len(c_train_paths)]
+            img = cv2.imread(src)
+            if img is not None:
+                if aug_idx % 3 == 0:
+                    aug_img = apply_blur(img)
+                    tag = "blur"
+                elif aug_idx % 3 == 1:
+                    aug_img = apply_noise(img)
+                    tag = "noise"
+                else:
+                    aug_img = apply_flip(img, flip_mode=1)
+                    tag = "flip"
+                aug_name = f"aug_{tag}_{aug_idx}_{os.path.basename(src)}"
+                cv2.imwrite(os.path.join(staging_dir, "train", c, aug_name), aug_img)
+                aug_idx += 1
+            idx += 1
+
+    counts: Dict[str, Dict[str, int]] = {}
+    for split in ["train", "val", "test"]:
+        counts[split] = {}
+        for c in class_names:
+            p = os.path.join(staging_dir, split, c)
+            counts[split][c] = len(os.listdir(p)) if os.path.exists(p) else 0
+
+    return counts
