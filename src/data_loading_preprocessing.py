@@ -121,3 +121,17 @@ def split_records_stratified(
         "val": (val_paths, val_labels),
         "test": (test_paths, test_labels),
     }
+
+
+def apply_blur(image: np.ndarray) -> np.ndarray:
+    return cv2.GaussianBlur(image, (5, 5), 0)
+
+
+def apply_noise(image: np.ndarray) -> np.ndarray:
+    noise = np.random.normal(0, 15, image.shape).astype(np.float32)
+    noisy_img = np.clip(image.astype(np.float32) + noise, 0, 255)
+    return noisy_img.astype(np.uint8)
+
+
+def apply_flip(image: np.ndarray, flip_mode: int = 1) -> np.ndarray:
+    return cv2.flip(image, flip_mode)
