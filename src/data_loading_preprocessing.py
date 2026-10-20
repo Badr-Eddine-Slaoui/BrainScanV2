@@ -241,3 +241,15 @@ def normalize_datasets(
     val_norm = val_ds.map(norm_fn, num_parallel_calls=tf.data.AUTOTUNE)
     test_norm = test_ds.map(norm_fn, num_parallel_calls=tf.data.AUTOTUNE)
     return train_norm, val_norm, test_norm
+
+
+def dataset_to_numpy(dataset: tf.data.Dataset) -> Tuple[np.ndarray, np.ndarray]:
+    images_list = []
+    labels_list = []
+    for img_batch, lbl_batch in dataset:
+        images_list.append(img_batch.numpy())
+        labels_list.append(lbl_batch.numpy())
+    return (
+        np.concatenate(images_list, axis=0).astype(np.float32),
+        np.concatenate(labels_list, axis=0).astype(np.float32),
+    )
