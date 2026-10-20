@@ -121,3 +121,70 @@ def generate_sample_gallery(
     plt.close(fig)
     return output_path
 
+
+def check_annotation_pairing(
+    dataset_dir: str,
+    classes: List[str],
+) -> Dict[str, object]:
+    total_images = 0
+    total_annotated = 0
+    class_stats: Dict[str, Dict[str, int]] = {}
+
+    if not os.path.exists(dataset_dir):
+        return {
+            "total_images": 0,
+            "total_annotated": 0,
+            "annotation_coverage_pct": 0.0,
+            "class_stats": {},
+        }
+
+    for cls_name in classes:
+        cls_dir = os.path.join(dataset_dir, cls_name)
+        images_dir = os.path.join(cls_dir, "images")
+        labels_dir = os.path.join(cls_dir, "labels")
+
+        if not os.path.isdir(images_dir):
+            images_dir = cls_dir
+
+        img_files = (
+            [
+                os.path.splitext(f)[0]
+                for f in os.listdir(images_dir)
+                if os.path.splitext(f)[1].lower() in {".jpg", ".jpeg", ".png", ".bmp"}
+            ]
+            if os.path.isdir(images_dir)
+            else []
+        )
+
+        lbl_files = (
+            [
+                os.path.splitext(f)[0]
+                for f in os.listdir(labels_dir)
+                if f.endswith(".txt")
+            ]
+            if os.path.isdir(labels_dir)
+            else []
+        )
+
+        paired = set(img_files) & set(lbl_files)
+        missing = set(img_files) - set(lbl_files)
+        orphan = set(lbl_files) - set(img_files)
+
+        total_images += len(img_files)
+        total_annotated += len(paired)
+
+        class_stats[cls_name] = {
+            "images": len(img_files),
+            "annotated": len(paired),
+            "missing_labels": len(missing),
+            "orphan_labels": len(orphan),
+        }
+
+    coverage = (100.0 * total_annotated / total_images) if total_images > 0 else 0.0
+    return {
+        "total_images": total_images,
+        "total_annotated": total_annotated,
+        "annotation_coverage_pct": round(coverage, 2),
+        "class_stats": class_stats,
+    }
+
