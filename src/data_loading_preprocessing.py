@@ -253,3 +253,45 @@ def dataset_to_numpy(dataset: tf.data.Dataset) -> Tuple[np.ndarray, np.ndarray]:
         np.concatenate(images_list, axis=0).astype(np.float32),
         np.concatenate(labels_list, axis=0).astype(np.float32),
     )
+
+
+def save_processed_artifacts(
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_val: np.ndarray,
+    y_val: np.ndarray,
+    X_test: np.ndarray,
+    y_test: np.ndarray,
+    class_names: List[str],
+    processed_dir: str,
+) -> Dict[str, str]:
+    os.makedirs(processed_dir, exist_ok=True)
+
+    y_train_int = np.argmax(y_train, axis=1)
+    computed_weights = compute_class_weight(
+        class_weight="balanced",
+        classes=np.unique(y_train_int),
+        y=y_train_int,
+    )
+
+    artifact_paths = {
+        "X_train": os.path.join(processed_dir, "X_train.npy"),
+        "y_train": os.path.join(processed_dir, "y_train.npy"),
+        "X_val": os.path.join(processed_dir, "X_val.npy"),
+        "y_val": os.path.join(processed_dir, "y_val.npy"),
+        "X_test": os.path.join(processed_dir, "X_test.npy"),
+        "y_test": os.path.join(processed_dir, "y_test.npy"),
+        "label_classes": os.path.join(processed_dir, "label_classes.npy"),
+        "class_weights": os.path.join(processed_dir, "class_weights.npy"),
+    }
+
+    np.save(artifact_paths["X_train"], X_train)
+    np.save(artifact_paths["y_train"], y_train)
+    np.save(artifact_paths["X_val"], X_val)
+    np.save(artifact_paths["y_val"], y_val)
+    np.save(artifact_paths["X_test"], X_test)
+    np.save(artifact_paths["y_test"], y_test)
+    np.save(artifact_paths["label_classes"], np.array(class_names))
+    np.save(artifact_paths["class_weights"], computed_weights)
+
+    return artifact_paths
