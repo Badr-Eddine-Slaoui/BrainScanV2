@@ -295,3 +295,96 @@ def save_processed_artifacts(
     np.save(artifact_paths["class_weights"], computed_weights)
 
     return artifact_paths
+
+
+def pipeline(
+    train_source_dir: Optional[str] = None,
+    val_source_dir: Optional[str] = None,
+    staging_dir: Optional[str] = None,
+    processed_dir: Optional[str] = None,
+    reports_dir: Optional[str] = None,
+) -> Dict[str, object]:
+    base_dir = Path(__file__).resolve().parent.parent
+    if processed_dir is None or staging_dir is None or reports_dir is None:
+        from src.notebook_run_utils import get_or_create_notebook_run_tag, get_notebook_artifact_paths
+        run_tag = get_or_create_notebook_run_tag(base_dir / "reports", base_dir / "model", base_dir / "data")
+        paths = get_notebook_artifact_paths(run_tag, base_dir / "reports", base_dir / "model", base_dir / "data")
+        proc_dir = processed_dir or str(paths["data_processed"])
+        stage_dir = staging_dir or str(paths["data_classifier"] / "staged_splits")
+        rep_dir = reports_dir or str(paths["reports_classifier"])
+    else:
+        proc_dir = processed_dir
+        stage_dir = staging_dir
+        rep_dir = reports_dir
+    train_src = train_source_dir or str(base_dir / "data" / "Train")
+    val_src = val_source_dir or str(base_dir / "data" / "Val")
+
+    os.makedirs(proc_dir, exist_ok=True)
+    os.makedirs(rep_dir, exist_ok=True)
+
+    class_names = discover_class_names(train_src, val_src)
+    if not class_names:
+        raise RuntimeError(f"No classes discovered in {train_src} or {val_src}")
+
+    verified_records, corrupted_count = verify_image_records(
+        source_dirs=[train_src, val_src],
+        class_names=class_names,
+    )
+    if not verified_records:
+        raise RuntimeError(f"No valid image records verified from {train_src}")
+
+    dedup_records, duplicate_pairs = deduplicate_records(verified_records)
+
+    splits = split_records_stratified(dedup_records)
+
+    staged_counts = stage_splits_with_augmentation(
+        splits=splits,
+        class_names=class_names,
+        staging_dir=stage_dir,
+    )
+
+    train_ds, val_ds, test_ds, inferred_classes = load_dataset_splits(
+        staging_dir=stage_dir,
+    )
+
+    train_norm, val_norm, test_norm = normalize_datasets(
+        train_ds=train_ds,
+        val_ds=val_ds,
+        test_ds=test_ds,
+    )
+
+    X_train, y_train = dataset_to_numpy(train_norm)
+    X_val, y_val = dataset_to_numpy(val_norm)
+    X_test, y_test = dataset_to_numpy(test_norm)
+
+    artifact_paths = save_processed_artifacts(
+        X_train=X_train,
+        y_train=y_train,
+        X_val=X_val,
+        y_val=y_val,
+        X_test=X_test,
+        y_test=y_test,
+        class_names=inferred_classes,
+        processed_dir=proc_dir,
+    )
+
+    return {
+        "status": "success",
+        "class_names": inferred_classes,
+        "verified_count": len(verified_records),
+        "corrupted_count": corrupted_count,
+        "deduplicated_count": len(dedup_records),
+        "duplicates_removed": len(duplicate_pairs),
+        "staged_counts": staged_counts,
+        "tensors": {
+            "train_samples": int(X_train.shape[0]),
+            "val_samples": int(X_val.shape[0]),
+            "test_samples": int(X_test.shape[0]),
+            "image_shape": list(X_train.shape[1:]),
+        },
+        "artifact_paths": artifact_paths,
+    }
+
+
+if __name__ == "__main__":
+    pipeline()
