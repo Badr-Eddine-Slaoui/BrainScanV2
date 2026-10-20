@@ -188,3 +188,25 @@ def check_annotation_pairing(
         "class_stats": class_stats,
     }
 
+
+def compute_and_save_class_weights(
+    y_train_int: np.ndarray,
+    classes: List[str],
+    output_path: str,
+) -> Dict[str, float]:
+    counts = np.bincount(y_train_int)
+    imbalance_ratio = float(counts.max() / counts.min()) if counts.min() > 0 else 1.0
+
+    weights = compute_class_weight(
+        class_weight="balanced",
+        classes=np.arange(len(classes)),
+        y=y_train_int,
+    )
+
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    np.save(output_path, weights)
+
+    weights_dict = {classes[i]: float(weights[i]) for i in range(len(classes))}
+    weights_dict["__imbalance_ratio__"] = round(imbalance_ratio, 4)
+    return weights_dict
+
