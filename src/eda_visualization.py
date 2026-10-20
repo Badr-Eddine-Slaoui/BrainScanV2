@@ -61,3 +61,63 @@ def plot_class_distributions(
     plt.close(fig)
     return output_path
 
+
+def generate_sample_gallery(
+    dataset_dir: str,
+    classes: List[str],
+    output_path: str,
+    n_samples: int = 4,
+) -> Optional[str]:
+    if not os.path.exists(dataset_dir):
+        return None
+
+    fig, axes = plt.subplots(len(classes), n_samples, figsize=(n_samples * 3, len(classes) * 3))
+    has_samples = False
+
+    for row, cls_name in enumerate(classes):
+        images_dir = os.path.join(dataset_dir, cls_name, "images")
+        if not os.path.isdir(images_dir):
+            images_dir = os.path.join(dataset_dir, cls_name)
+        if not os.path.isdir(images_dir):
+            continue
+
+        all_files = [
+            f for f in os.listdir(images_dir)
+            if os.path.splitext(f)[1].lower() in {".jpg", ".jpeg", ".png", ".bmp"}
+        ]
+        if not all_files:
+            continue
+
+        has_samples = True
+        sample_files = random.sample(all_files, min(n_samples, len(all_files)))
+
+        for col, fname in enumerate(sample_files):
+            img = cv2.imread(os.path.join(images_dir, fname))
+            if img is None:
+                continue
+            img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
+            img = cv2.resize(img, (224, 224))
+            ax = axes[row, col] if len(classes) > 1 else axes[col]
+            ax.imshow(img)
+            ax.axis("off")
+            if col == 0:
+                ax.set_ylabel(
+                    cls_name,
+                    fontsize=12,
+                    fontweight="bold",
+                    rotation=0,
+                    labelpad=60,
+                    va="center",
+                )
+
+    if not has_samples:
+        plt.close(fig)
+        return None
+
+    plt.suptitle("MRI Sample Gallery by Tumour Class", fontsize=14)
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    plt.savefig(output_path, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
