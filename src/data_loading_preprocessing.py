@@ -198,3 +198,34 @@ def stage_splits_with_augmentation(
             counts[split][c] = len(os.listdir(p)) if os.path.exists(p) else 0
 
     return counts
+
+
+def load_dataset_splits(
+    staging_dir: str,
+    target_size: Tuple[int, int] = TARGET_IMAGE_SIZE,
+    batch_size: int = BATCH_SIZE,
+    random_seed: int = RANDOM_SEED,
+) -> Tuple[tf.data.Dataset, tf.data.Dataset, tf.data.Dataset, List[str]]:
+    train_ds = image_dataset_from_directory(
+        directory=os.path.join(staging_dir, "train"),
+        image_size=target_size,
+        batch_size=batch_size,
+        shuffle=True,
+        seed=random_seed,
+        label_mode="categorical",
+    )
+    val_ds = image_dataset_from_directory(
+        directory=os.path.join(staging_dir, "val"),
+        image_size=target_size,
+        batch_size=batch_size,
+        shuffle=False,
+        label_mode="categorical",
+    )
+    test_ds = image_dataset_from_directory(
+        directory=os.path.join(staging_dir, "test"),
+        image_size=target_size,
+        batch_size=batch_size,
+        shuffle=False,
+        label_mode="categorical",
+    )
+    return train_ds, val_ds, test_ds, train_ds.class_names
