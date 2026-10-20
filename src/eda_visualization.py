@@ -210,3 +210,98 @@ def compute_and_save_class_weights(
     weights_dict["__imbalance_ratio__"] = round(imbalance_ratio, 4)
     return weights_dict
 
+
+def plot_pixel_intensities(
+    X_train: np.ndarray,
+    y_train_int: np.ndarray,
+    classes: List[str],
+    output_path: str,
+) -> str:
+    fig, axes = plt.subplots(1, len(classes), figsize=(18, 4), sharey=True)
+    palette = sns.color_palette("Set1", len(classes))
+
+    for i, cls_name in enumerate(classes):
+        cls_pixels = X_train[y_train_int == i].flatten()
+        sample_pixels = cls_pixels[::100]
+        ax = axes[i] if len(classes) > 1 else axes
+        ax.hist(
+            sample_pixels,
+            bins=60,
+            color=palette[i],
+            edgecolor="none",
+            density=True,
+            alpha=0.8,
+        )
+        ax.set_title(cls_name, fontsize=11, fontweight="bold")
+        ax.set_xlabel("Pixel Value (preprocessed)")
+        if i == 0:
+            ax.set_ylabel("Density")
+        ax.axvline(0, color="black", linestyle="--", linewidth=0.8, alpha=0.5)
+
+    plt.suptitle("Pixel Intensity Distribution per Class (InceptionV3 preprocessed)", fontsize=13)
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    plt.savefig(output_path, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
+
+def pipeline(
+    processed_dir: Optional[str] = None,
+    dataset_dir: Optional[str] = None,
+    reports_dir: Optional[str] = None,
+) -> Dict[str, object]:
+    base_dir = Path(__file__).resolve().parent.parent
+    if processed_dir is None or reports_dir is None:
+        from src.notebook_run_utils import get_or_create_notebook_run_tag, get_notebook_artifact_paths
+        run_tag = get_or_create_notebook_run_tag(base_dir / "reports", base_dir / "model", base_dir / "data")
+        paths = get_notebook_artifact_paths(run_tag, base_dir / "reports", base_dir / "model", base_dir / "data")
+        proc_dir = processed_dir or str(paths["data_processed"])
+        rep_dir = reports_dir or str(paths["reports_classifier"])
+    else:
+        proc_dir = processed_dir
+        rep_dir = reports_dir
+    data_dir = dataset_dir or str(base_dir / "data" / "Train")
+
+    os.makedirs(rep_dir, exist_ok=True)
+
+    X_train, X_val, X_test, y_train, y_val, y_test, classes = load_processed_data(proc_dir)
+
+    y_train_int = np.argmax(y_train, axis=1)
+    y_val_int = np.argmax(y_val, axis=1)
+    y_test_int = np.argmax(y_test, axis=1)
+
+    dist_plot_path = os.path.join(rep_dir, "class_distribution.png")
+    plot_class_distributions(y_train_int, y_val_int, y_test_int, classes, dist_plot_path)
+
+    sample_plot_path = os.path.join(rep_dir, "sample_images.png")
+    gallery_result = generate_sample_gallery(data_dir, classes, sample_plot_path)
+
+    pairing_stats = check_annotation_pairing(data_dir, classes)
+
+    weights_file = os.path.join(proc_dir, "class_weights.npy")
+    class_weights = compute_and_save_class_weights(y_train_int, classes, weights_file)
+
+    pixel_plot_path = os.path.join(rep_dir, "pixel_intensity_distribution.png")
+    plot_pixel_intensities(X_train, y_train_int, classes, pixel_plot_path)
+
+    return {
+        "status": "success",
+        "classes": classes,
+        "sample_counts": {
+            "train": int(len(y_train_int)),
+            "val": int(len(y_val_int)),
+            "test": int(len(y_test_int)),
+        },
+        "class_weights": class_weights,
+        "pairing_stats": pairing_stats,
+        "report_plots": {
+            "class_distribution": dist_plot_path,
+            "sample_gallery": gallery_result,
+            "pixel_intensities": pixel_plot_path,
+        },
+    }
+
+
+if __name__ == "__main__":
+    pipeline()
