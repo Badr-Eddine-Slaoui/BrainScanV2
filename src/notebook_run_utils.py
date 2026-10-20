@@ -88,3 +88,43 @@ def get_notebook_artifact_paths(run_tag: str, reports_base: Path, models_base: P
     for p in paths.values():
         p.mkdir(parents=True, exist_ok=True)
     return paths
+
+
+def record_notebook_completion(run_tag: str, notebook_name: str, reports_base: Path) -> None:
+    reports_nb = reports_base / "notebooks"
+    reports_nb.mkdir(parents=True, exist_ok=True)
+    status_file = reports_nb / ".run_status.json"
+    lock_file = reports_nb / ".run_mapping.lock"
+
+    nb_num = int(notebook_name.split("-")[-1])
+    category = "yolo" if nb_num in [5, 6] else "classifier"
+    marker_dir = reports_nb / run_tag / category
+    marker_dir.mkdir(parents=True, exist_ok=True)
+    marker_file = marker_dir / f"{notebook_name}.done"
+    marker_file.touch(exist_ok=True)
+
+    with open(lock_file, "w") as lock_f:
+        fcntl.flock(lock_f, fcntl.LOCK_EX)
+        try:
+            status = {}
+            if status_file.exists():
+                try:
+                    with open(status_file, "r", encoding="utf-8") as sf:
+                        status = json.load(sf)
+                except Exception:
+                    status = {}
+
+            if run_tag not in status:
+                status[run_tag] = {"completed_notebooks": []}
+
+            completed = set(status[run_tag].get("completed_notebooks", []))
+            completed.add(notebook_name)
+            sorted_completed = sorted(list(completed), key=lambda x: int(x.split("-")[-1]) if "-" in x and x.split("-")[-1].isdigit() else 0)
+            status[run_tag]["completed_notebooks"] = sorted_completed
+
+            temp_file = reports_nb / f".run_status.tmp.{os.getpid()}"
+            with open(temp_file, "w", encoding="utf-8") as sf:
+                json.dump(status, sf, indent=2)
+            temp_file.replace(status_file)
+        finally:
+            fcntl.flock(lock_f, fcntl.LOCK_UN)
