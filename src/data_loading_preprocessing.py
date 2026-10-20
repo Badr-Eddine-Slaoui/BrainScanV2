@@ -229,3 +229,15 @@ def load_dataset_splits(
         label_mode="categorical",
     )
     return train_ds, val_ds, test_ds, train_ds.class_names
+
+
+def normalize_datasets(
+    train_ds: tf.data.Dataset,
+    val_ds: tf.data.Dataset,
+    test_ds: tf.data.Dataset,
+) -> Tuple[tf.data.Dataset, tf.data.Dataset, tf.data.Dataset]:
+    norm_fn = lambda x, y: (preprocess_input(x), y)
+    train_norm = train_ds.map(norm_fn, num_parallel_calls=tf.data.AUTOTUNE)
+    val_norm = val_ds.map(norm_fn, num_parallel_calls=tf.data.AUTOTUNE)
+    test_norm = test_ds.map(norm_fn, num_parallel_calls=tf.data.AUTOTUNE)
+    return train_norm, val_norm, test_norm
