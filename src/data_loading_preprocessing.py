@@ -1,0 +1,34 @@
+import hashlib
+import os
+import shutil
+from pathlib import Path
+from typing import Dict, List, Optional, Set, Tuple
+
+import cv2
+import numpy as np
+from PIL import Image
+from sklearn.model_selection import train_test_split
+from sklearn.utils.class_weight import compute_class_weight
+import tensorflow as tf
+from tensorflow.keras.applications.inception_v3 import preprocess_input
+from tensorflow.keras.utils import image_dataset_from_directory
+
+VALID_EXTENSIONS: Set[str] = {".jpg", ".jpeg", ".png", ".bmp"}
+TARGET_IMAGE_SIZE: Tuple[int, int] = (224, 224)
+BATCH_SIZE: int = 32
+RANDOM_SEED: int = 42
+
+TRAIN_SPLIT_RATIO: float = 0.70
+VAL_SPLIT_RATIO: float = 0.18
+TEST_SPLIT_RATIO: float = 0.12
+
+
+def discover_class_names(train_dir: str, val_dir: Optional[str] = None) -> List[str]:
+    discovered = []
+    for source in [train_dir, val_dir]:
+        if source and os.path.exists(source):
+            for d in os.listdir(source):
+                full_path = os.path.join(source, d)
+                if os.path.isdir(full_path) and not d.startswith("."):
+                    discovered.append(d)
+    return sorted(list(set(discovered)))
