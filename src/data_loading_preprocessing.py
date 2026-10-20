@@ -32,3 +32,37 @@ def discover_class_names(train_dir: str, val_dir: Optional[str] = None) -> List[
                 if os.path.isdir(full_path) and not d.startswith("."):
                     discovered.append(d)
     return sorted(list(set(discovered)))
+
+
+def verify_image_records(
+    source_dirs: List[str],
+    class_names: List[str],
+    valid_extensions: Set[str] = VALID_EXTENSIONS,
+) -> Tuple[List[Dict[str, str]], int]:
+    verified_records: List[Dict[str, str]] = []
+    corrupted_count: int = 0
+
+    for source_root in source_dirs:
+        if not source_root or not os.path.exists(source_root):
+            continue
+        for class_name in class_names:
+            class_dir = os.path.join(source_root, class_name)
+            images_dir = os.path.join(class_dir, "images")
+            scan_dir = images_dir if os.path.exists(images_dir) else class_dir
+            for root, _, files in os.walk(scan_dir):
+                for file_name in files:
+                    ext = os.path.splitext(file_name)[1].lower()
+                    if ext not in valid_extensions:
+                        continue
+                    file_path = os.path.join(root, file_name)
+                    try:
+                        with Image.open(file_path) as img:
+                            img.verify()
+                        verified_records.append({
+                            "file_path": file_path,
+                            "class_name": class_name,
+                        })
+                    except Exception:
+                        corrupted_count += 1
+
+    return verified_records, corrupted_count
