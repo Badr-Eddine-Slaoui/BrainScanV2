@@ -86,3 +86,38 @@ def deduplicate_records(
             deduplicated.append(record)
 
     return deduplicated, duplicate_pairs
+
+
+def split_records_stratified(
+    records: List[Dict[str, str]],
+    train_ratio: float = TRAIN_SPLIT_RATIO,
+    val_ratio: float = VAL_SPLIT_RATIO,
+    test_ratio: float = TEST_SPLIT_RATIO,
+    random_state: int = RANDOM_SEED,
+) -> Dict[str, Tuple[List[str], List[str]]]:
+    all_paths = [r["file_path"] for r in records]
+    all_labels = [r["class_name"] for r in records]
+
+    train_paths, temp_paths, train_labels, temp_labels = train_test_split(
+        all_paths,
+        all_labels,
+        train_size=train_ratio,
+        stratify=all_labels,
+        random_state=random_state,
+    )
+
+    val_relative_ratio = val_ratio / (val_ratio + test_ratio)
+
+    val_paths, test_paths, val_labels, test_labels = train_test_split(
+        temp_paths,
+        temp_labels,
+        train_size=val_relative_ratio,
+        stratify=temp_labels,
+        random_state=random_state,
+    )
+
+    return {
+        "train": (train_paths, train_labels),
+        "val": (val_paths, val_labels),
+        "test": (test_paths, test_labels),
+    }
