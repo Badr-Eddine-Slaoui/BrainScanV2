@@ -71,3 +71,20 @@ def get_or_create_notebook_run_tag(reports_base: Path, models_base: Path, data_b
             fcntl.flock(lock_f, fcntl.LOCK_UN)
 
     return current_tag
+
+
+def get_notebook_artifact_paths(run_tag: str, reports_base: Path, models_base: Path, data_base: Optional[Path] = None) -> Dict[str, Path]:
+    data_root = data_base or (reports_base.parent / "data")
+    paths = {
+        "reports_classifier": reports_base / "notebooks" / run_tag / "classifier",
+        "reports_yolo": reports_base / "notebooks" / run_tag / "yolo",
+        "model_classifier": models_base / "notebooks" / run_tag / "classifier",
+        "model_classifier_production": models_base / "notebooks" / run_tag / "classifier" / "production",
+        "model_yolo": models_base / "notebooks" / run_tag / "yolo",
+        "data_classifier": data_root / "notebooks" / run_tag / "classifier",
+        "data_yolo": data_root / "notebooks" / run_tag / "yolo",
+        "data_processed": data_root / "notebooks" / run_tag / "processed",
+    }
+    for p in paths.values():
+        p.mkdir(parents=True, exist_ok=True)
+    return paths
