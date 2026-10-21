@@ -198,3 +198,36 @@ def build_validation_comparison_dataframe(
     df.to_csv(output_csv_path, index=False)
     return df
 
+
+def plot_champion_confusion_matrix(
+    y_true_int: np.ndarray,
+    y_pred_int: np.ndarray,
+    classes: List[str],
+    champion_name: str,
+    output_path: str,
+) -> str:
+    cm = confusion_matrix(y_true_int, y_pred_int)
+    fig, ax = plt.subplots(figsize=(8, 7))
+    sns.heatmap(
+        cm,
+        annot=True,
+        fmt="d",
+        cmap="Blues",
+        xticklabels=classes,
+        yticklabels=classes,
+        cbar=False,
+        ax=ax,
+    )
+    ax.set_title(
+        f"Champion Model Test Confusion Matrix\n{champion_name}",
+        fontsize=13,
+        fontweight="bold",
+    )
+    ax.set_xlabel("Predicted Label")
+    ax.set_ylabel("True Label")
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    plt.savefig(output_path, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
