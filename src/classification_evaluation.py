@@ -133,3 +133,22 @@ def evaluate_all_candidates_on_validation(
 
     return val_predictions, val_metrics
 
+
+def evaluate_single_candidate_on_test(
+    champion_key: str,
+    catalog: Dict[str, Dict[str, str]],
+    X_test: np.ndarray,
+    y_test: np.ndarray,
+    classes: List[str],
+) -> Tuple[np.ndarray, np.ndarray, Dict[str, float]]:
+    model_path = catalog[champion_key]["path"]
+    if not os.path.exists(model_path):
+        raise FileNotFoundError(f"Champion checkpoint not found: {model_path}")
+    model = tf.keras.models.load_model(model_path)
+    y_true_int = np.argmax(y_test, axis=1)
+    test_loss, test_acc = model.evaluate(X_test, y_test, batch_size=32, verbose=0)
+    y_prob = model.predict(X_test, batch_size=32, verbose=0)
+    y_pred_int = np.argmax(y_prob, axis=1)
+    test_metrics = _compute_metrics(y_true_int, y_pred_int, test_loss, test_acc, classes)
+    return y_true_int, y_pred_int, test_metrics
+
