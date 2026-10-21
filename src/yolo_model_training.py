@@ -401,3 +401,159 @@ def log_and_register_yolo_mlflow(
 
         return run_id, registered_model_name, str(reg_version.version)
 
+
+def promote_yolo_model_to_production(
+    version: str,
+    registered_model_name: str = "BrainScan_YOLOv8_Detection",
+    alias: str = "production",
+    tracking_uri: Optional[str] = None,
+) -> str:
+    target_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    client = MlflowClient(tracking_uri=target_uri)
+    client.set_registered_model_alias(
+        name=registered_model_name,
+        alias=alias,
+        version=str(version),
+    )
+    return str(version)
+
+
+def pipeline(
+    data_yaml_path: Optional[str] = None,
+    model_output_dir: Optional[str] = None,
+    reports_dir: Optional[str] = None,
+    tracking_uri: Optional[str] = None,
+    experiment_name: str = "BrainScan-YOLOv8-Detection",
+    require_gpu: bool = False,
+) -> Dict[str, object]:
+    base_dir = Path(__file__).resolve().parent.parent
+    if data_yaml_path is None or model_output_dir is None or reports_dir is None:
+        from src.notebook_run_utils import get_or_create_notebook_run_tag, get_notebook_artifact_paths
+        run_tag = get_or_create_notebook_run_tag(base_dir / "reports", base_dir / "model", base_dir / "data")
+        paths = get_notebook_artifact_paths(run_tag, base_dir / "reports", base_dir / "model", base_dir / "data")
+        yaml_path = data_yaml_path or str(paths["data_yolo"] / "data.yaml")
+        out_dir = model_output_dir or str(paths["model_yolo"])
+        rep_dir = reports_dir or str(paths["reports_yolo"])
+    else:
+        yaml_path = data_yaml_path
+        out_dir = model_output_dir
+        rep_dir = reports_dir
+    os.makedirs(out_dir, exist_ok=True)
+
+    device = check_device(require_gpu=require_gpu)
+    data_cfg = load_dataset_config(yaml_path)
+    cfg_path = data_cfg.get("path")
+    val_rel = data_cfg.get("val", "images/val")
+    if cfg_path and not os.path.exists(os.path.join(cfg_path, val_rel)):
+        yaml_parent = os.path.dirname(os.path.abspath(yaml_path))
+        if os.path.exists(os.path.join(yaml_parent, val_rel)):
+            from src.yolo_data_preparation import write_data_yaml
+            write_data_yaml(yaml_parent)
+            data_cfg = load_dataset_config(yaml_path)
+
+    raw_names = data_cfg.get("names", {})
+    if isinstance(raw_names, list):
+        class_names = {idx: name for idx, name in enumerate(raw_names)}
+    else:
+        class_names = {int(k): v for k, v in raw_names.items()}
+
+    active_tracking_uri = setup_mlflow(
+        tracking_uri=tracking_uri,
+        experiment_name=experiment_name,
+        fallback_db_path=f"sqlite:///{os.path.join(out_dir, '..', '..', 'mlflow.db')}",
+    )
+
+    run_name = "yolov8n_brainscan_train"
+    base_checkpoint = os.path.join(out_dir, "yolov8n.pt")
+    if not os.path.exists(base_checkpoint):
+        base_checkpoint = "yolov8n.pt"
+
+    _, best_weights, hparams = train_yolo_model(
+        model_name=base_checkpoint,
+        data_yaml_path=yaml_path,
+        project_dir=out_dir,
+        run_name=run_name,
+        device=device,
+        epochs=60,
+        batch_size=16,
+        img_size=244,
+        seed=42,
+    )
+
+    test_metrics = evaluate_yolo_test_split(
+        best_weights_path=best_weights,
+        data_yaml_path=yaml_path,
+        project_dir=out_dir,
+    )
+
+    staged_path, meta_path = save_and_stage_yolo_artifacts(
+        best_weights_path=best_weights,
+        model_output_dir=out_dir,
+        data_yaml_path=yaml_path,
+        class_names=class_names,
+        run_name=run_name,
+        experiment_name=experiment_name,
+        run_id="pending_mlflow_registration",
+        hparams=hparams,
+    )
+
+    run_id, reg_model_name, reg_version = log_and_register_yolo_mlflow(
+        staged_model_path=staged_path,
+        run_name=run_name,
+        run_dir=os.path.join(out_dir, run_name),
+        experiment_name=experiment_name,
+        hparams=hparams,
+        test_metrics=test_metrics,
+        class_names=class_names,
+        registered_model_name="BrainScan_YOLOv8_Detection",
+        promote_to_production=False,
+        production_alias="production",
+        data_yaml_path=yaml_path,
+    )
+
+    with open(meta_path, "r") as mf:
+        meta = json.load(mf)
+    meta["mlflow_run_id"] = run_id
+    meta["mlflow_registered_model"] = reg_model_name
+    meta["mlflow_registered_version"] = reg_version
+    with open(meta_path, "w") as mf:
+        json.dump(meta, mf, indent=2)
+
+    if not reports_dir:
+        raise ValueError("reports_dir is required; no canonical fallback path is allowed.")
+    rep_dir = reports_dir
+    os.makedirs(rep_dir, exist_ok=True)
+    yolo_run_dir = os.path.join(out_dir, run_name)
+    if os.path.exists(yolo_run_dir):
+        for fname in os.listdir(yolo_run_dir):
+            if fname.lower().endswith((".png", ".jpg", ".jpeg", ".csv")):
+                shutil.copy2(os.path.join(yolo_run_dir, fname), os.path.join(rep_dir, fname))
+    test_metrics_path = os.path.join(rep_dir, "yolo_test_metrics.json")
+    with open(test_metrics_path, "w", encoding="utf-8") as f:
+        json.dump(test_metrics, f, indent=2)
+
+    try:
+        import mlflow as _mlflow_yolo
+        _mlflow_yolo.set_tracking_uri(active_tracking_uri)
+        _mlflow_yolo.set_experiment(experiment_name)
+        with _mlflow_yolo.start_run(run_id=run_id):
+            _mlflow_yolo.log_artifact(test_metrics_path, artifact_path="reports")
+    except Exception:
+        pass
+
+    return {
+        "status": "success",
+        "device": device,
+        "tracking_uri": active_tracking_uri,
+        "run_id": run_id,
+        "registered_model_name": reg_model_name,
+        "registered_version": reg_version,
+        "promote_to_production": False,
+        "test_metrics": test_metrics,
+        "model_path": staged_path,
+        "metadata_path": meta_path,
+    }
+
+
+if __name__ == "__main__":
+    pipeline()
