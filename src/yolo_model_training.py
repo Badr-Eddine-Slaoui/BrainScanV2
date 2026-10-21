@@ -243,3 +243,49 @@ def evaluate_yolo_test_split(
         "test_map50_95": float(test_metrics.box.map),
     }
 
+
+def save_and_stage_yolo_artifacts(
+    best_weights_path: str,
+    model_output_dir: str,
+    data_yaml_path: str,
+    class_names: Dict[int, str],
+    run_name: str,
+    experiment_name: str,
+    run_id: str,
+    hparams: Dict[str, object],
+) -> Tuple[str, str]:
+    os.makedirs(model_output_dir, exist_ok=True)
+    staged_best = os.path.join(model_output_dir, "best.pt")
+
+    if os.path.exists(best_weights_path):
+        shutil.copy2(best_weights_path, staged_best)
+
+    metadata = {
+        "model_name": "YOLOv8n-BrainTumor-Detection",
+        "architecture": "yolov8n",
+        "framework": "ultralytics",
+        "task": "detect",
+        "input_size": [int(hparams.get("imgsz", 244)), int(hparams.get("imgsz", 244)), 3],
+        "num_classes": len(class_names),
+        "class_names": class_names,
+        "class_mapping": class_names,
+        "data_yaml_path": data_yaml_path,
+        "best_checkpoint_path": staged_best,
+        "training_run_name": run_name,
+        "mlflow_experiment": experiment_name,
+        "mlflow_run_id": run_id,
+        "hyperparameters": {
+            "epochs": int(hparams.get("epochs", 60)),
+            "batch_size": int(hparams.get("batch", 16)),
+            "imgsz": int(hparams.get("imgsz", 244)),
+            "optimizer": str(hparams.get("optimizer", "AdamW")),
+            "seed": int(hparams.get("seed", 42)),
+        },
+    }
+
+    metadata_path = os.path.join(model_output_dir, "model_metadata.json")
+    with open(metadata_path, "w", encoding="utf-8") as f:
+        json.dump(metadata, f, indent=2)
+
+    return staged_best, metadata_path
+
