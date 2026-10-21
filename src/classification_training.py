@@ -51,3 +51,22 @@ def load_training_data(
         class_weights = {i: 1.0 for i in range(len(classes))}
 
     return X_train, y_train, X_val, y_val, class_weights, classes
+
+
+def build_model(num_classes: int, dropout_rate: float = 0.40) -> Tuple[Model, Model]:
+    base_model = InceptionV3(
+        input_shape=(224, 224, 3),
+        include_top=False,
+        weights="imagenet",
+    )
+    base_model.trainable = False
+
+    x = base_model.output
+    x = GlobalAveragePooling2D()(x)
+    x = Dropout(dropout_rate)(x)
+    x = Dense(256, activation="relu")(x)
+    x = Dropout(dropout_rate / 2.0)(x)
+    outputs = Dense(num_classes, activation="softmax")(x)
+
+    model = Model(inputs=base_model.input, outputs=outputs)
+    return model, base_model
