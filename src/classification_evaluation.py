@@ -152,3 +152,49 @@ def evaluate_single_candidate_on_test(
     test_metrics = _compute_metrics(y_true_int, y_pred_int, test_loss, test_acc, classes)
     return y_true_int, y_pred_int, test_metrics
 
+
+def select_champion_from_validation(
+    val_metrics: Dict[str, Dict[str, float]],
+    catalog: Dict[str, Dict[str, str]],
+) -> str:
+    best_key = max(
+        val_metrics.keys(),
+        key=lambda k: (
+            val_metrics[k]["Macro F1"],
+            val_metrics[k]["Tumor Recall"],
+            -val_metrics[k]["Loss"],
+        ),
+    )
+    return best_key
+
+
+def build_validation_comparison_dataframe(
+    val_metrics: Dict[str, Dict[str, float]],
+    catalog: Dict[str, Dict[str, str]],
+    output_csv_path: str,
+) -> pd.DataFrame:
+    rows = []
+    for key, metrics in val_metrics.items():
+        info = catalog[key]
+        rows.append({
+            "Model Key": key,
+            "Model Name": info["display_name"],
+            "Training Phase": info["phase"],
+            "Checkpoint Criterion": info["criterion"],
+            "Val Loss": metrics["Loss"],
+            "Val Accuracy (%)": metrics["Accuracy"] * 100.0,
+            "Val Macro Precision (%)": metrics["Macro Precision"] * 100.0,
+            "Val Macro Recall (%)": metrics["Macro Recall"] * 100.0,
+            "Val Macro F1-Score (%)": metrics["Macro F1"] * 100.0,
+            "Val Weighted F1 (%)": metrics["Weighted F1"] * 100.0,
+            "Val Tumor Recall (%)": metrics["Tumor Recall"] * 100.0,
+        })
+    df = pd.DataFrame(rows)
+    df = df.sort_values(
+        by=["Val Macro F1-Score (%)", "Val Tumor Recall (%)", "Val Loss"],
+        ascending=[False, False, True],
+    ).reset_index(drop=True)
+    os.makedirs(os.path.dirname(output_csv_path), exist_ok=True)
+    df.to_csv(output_csv_path, index=False)
+    return df
+
