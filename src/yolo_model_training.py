@@ -153,3 +153,66 @@ def setup_mlflow(
     mlflow.set_experiment(experiment_name)
     return active_uri
 
+
+def train_yolo_model(
+    model_name: str,
+    data_yaml_path: str,
+    project_dir: str,
+    run_name: str,
+    device: str,
+    epochs: int = 60,
+    batch_size: int = 16,
+    img_size: int = 244,
+    seed: int = 42,
+) -> Tuple[object, str, Dict[str, object]]:
+    from ultralytics import YOLO
+
+    training_hparams = {
+        "model": model_name,
+        "data": data_yaml_path,
+        "epochs": epochs,
+        "patience": 15,
+        "batch": batch_size,
+        "imgsz": img_size,
+        "save_period": 10,
+        "device": device,
+        "workers": 4,
+        "project": project_dir,
+        "name": run_name,
+        "seed": seed,
+        "optimizer": "AdamW",
+        "lr0": 5e-4,
+        "lrf": 0.01,
+        "cos_lr": True,
+        "momentum": 0.937,
+        "weight_decay": 0.0005,
+        "warmup_epochs": 3.0,
+        "warmup_momentum": 0.8,
+        "warmup_bias_lr": 0.1,
+        "box": 7.5,
+        "cls": 0.5,
+        "dfl": 1.5,
+    }
+
+    augmentation_hparams = {
+        "hsv_h": 0.015,
+        "hsv_s": 0.2,
+        "hsv_v": 0.2,
+        "degrees": 10.0,
+        "translate": 0.05,
+        "scale": 0.1,
+        "shear": 0.0,
+        "perspective": 0.0,
+        "flipud": 0.0,
+        "fliplr": 0.5,
+        "mosaic": 0.5,
+        "mixup": 0.0,
+        "copy_paste": 0.0,
+    }
+
+    combined_args = {**training_hparams, **augmentation_hparams}
+    model = YOLO(model_name)
+    results = model.train(**combined_args)
+    best_weights = os.path.join(project_dir, run_name, "weights", "best.pt")
+    return results, best_weights, combined_args
+
