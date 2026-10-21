@@ -1,0 +1,119 @@
+import base64
+import glob
+import io
+import json
+import os
+import shutil
+import urllib.request
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+import mlflow
+import mlflow.pyfunc
+from mlflow.models.signature import ModelSignature
+from mlflow.tracking import MlflowClient
+from mlflow.types.schema import ColSpec, Schema
+import numpy as np
+import pandas as pd
+from PIL import Image
+import torch
+import yaml
+
+
+class YOLOv8BrainScanWrapper(mlflow.pyfunc.PythonModel):
+
+    def load_context(self, context):
+        from ultralytics import YOLO
+        self.model = YOLO(context.artifacts["weights_path"])
+
+    def predict(self, context, model_input=None, params=None):
+        if model_input is None and context is not None:
+            model_input = context
+            context = None
+
+        conf = 0.25
+        if params and isinstance(params, dict):
+            conf = float(params.get("conf", params.get("conf_threshold", 0.25)))
+
+        inference_images = []
+        if isinstance(model_input, pd.DataFrame):
+            if "image_base64" in model_input.columns:
+                for b64_val in model_input["image_base64"]:
+                    raw_bytes = base64.b64decode(str(b64_val))
+                    pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+                    inference_images.append(pil_img)
+            elif "image_path" in model_input.columns:
+                for path_val in model_input["image_path"]:
+                    inference_images.append(str(path_val))
+            else:
+                for val in model_input.values.flatten():
+                    if isinstance(val, str) and len(val) > 100:
+                        raw_bytes = base64.b64decode(val)
+                        pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+                        inference_images.append(pil_img)
+                    else:
+                        inference_images.append(val)
+        elif isinstance(model_input, (list, tuple)):
+            for val in model_input:
+                if isinstance(val, str) and len(val) > 200:
+                    raw_bytes = base64.b64decode(val)
+                    pil_img = Image.open(io.BytesIO(raw_bytes)).convert("RGB")
+                    inference_images.append(pil_img)
+                else:
+                    inference_images.append(val)
+        elif isinstance(model_input, Image.Image):
+            inference_images.append(model_input)
+        elif isinstance(model_input, np.ndarray):
+            inference_images.append(model_input)
+        elif isinstance(model_input, str):
+            inference_images.append(model_input)
+        else:
+            inference_images.append(model_input)
+
+        if len(inference_images) == 1:
+            source = inference_images[0]
+        else:
+            source = inference_images
+
+        results = self.model.predict(source=source, conf=conf, verbose=False)
+        if not isinstance(results, list):
+            results = [results]
+
+        rows = []
+        for result in results:
+            if result.boxes is None:
+                continue
+            for box in result.boxes:
+                cls_id = int(box.cls.item())
+                cls_name = result.names.get(cls_id, f"class_{cls_id}")
+                coords = [round(float(v), 2) for v in box.xyxy[0].tolist()]
+                rows.append({
+                    "class_id": cls_id,
+                    "class_name": cls_name,
+                    "confidence": round(float(box.conf.item()), 6),
+                    "x1": coords[0],
+                    "y1": coords[1],
+                    "x2": coords[2],
+                    "y2": coords[3],
+                })
+
+        if not rows:
+            return pd.DataFrame({
+                "class_id": pd.Series(dtype="int32"),
+                "class_name": pd.Series(dtype="str"),
+                "confidence": pd.Series(dtype="float64"),
+                "x1": pd.Series(dtype="float64"),
+                "y1": pd.Series(dtype="float64"),
+                "x2": pd.Series(dtype="float64"),
+                "y2": pd.Series(dtype="float64"),
+            })
+        df = pd.DataFrame(rows)
+        return df.astype({
+            "class_id": "int32",
+            "class_name": "str",
+            "confidence": "float64",
+            "x1": "float64",
+            "y1": "float64",
+            "x2": "float64",
+            "y2": "float64",
+        })
