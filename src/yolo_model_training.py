@@ -289,3 +289,115 @@ def save_and_stage_yolo_artifacts(
 
     return staged_best, metadata_path
 
+
+def log_and_register_yolo_mlflow(
+    staged_model_path: str,
+    run_name: str,
+    run_dir: str,
+    experiment_name: str,
+    hparams: Dict[str, object],
+    test_metrics: Dict[str, float],
+    class_names: Dict[int, str],
+    registered_model_name: str = "BrainScan_YOLOv8_Detection",
+    promote_to_production: bool = False,
+    production_alias: str = "production",
+    data_yaml_path: Optional[str] = None,
+) -> Tuple[str, str, str]:
+    with mlflow.start_run(run_name=run_name) as run:
+        run_id = run.info.run_id
+
+        mlflow.log_params(hparams)
+        for metric_name, val in test_metrics.items():
+            mlflow.log_metric(metric_name, val)
+
+        results_csv = os.path.join(run_dir, "results.csv")
+        if os.path.exists(results_csv):
+            mlflow.log_artifact(results_csv, artifact_path="reports")
+
+        results_png = os.path.join(run_dir, "results.png")
+        if os.path.exists(results_png):
+            mlflow.log_artifact(results_png, artifact_path="reports")
+
+        cm_png = os.path.join(run_dir, "confusion_matrix.png")
+        if os.path.exists(cm_png):
+            mlflow.log_artifact(cm_png, artifact_path="reports")
+
+        for _run_f in ["PR_curve.png", "F1_curve.png", "P_curve.png", "R_curve.png", "labels.jpg", "val_batch0_pred.jpg"]:
+            _run_f_path = os.path.join(run_dir, _run_f)
+            if os.path.exists(_run_f_path):
+                mlflow.log_artifact(_run_f_path, artifact_path="reports")
+
+        if os.path.exists(staged_model_path):
+            mlflow.log_artifact(staged_model_path, artifact_path="model")
+
+        _meta_staged = os.path.join(os.path.dirname(staged_model_path), "model_metadata.json")
+        if os.path.exists(_meta_staged):
+            mlflow.log_artifact(_meta_staged, artifact_path="model")
+
+        mlflow.set_tag("architecture", "yolov8n")
+        mlflow.set_tag("task", "detect")
+        mlflow.set_tag("brainscan_version", "v2")
+        mlflow.set_tag("mlflow.note.content", "BrainScan YOLOv8n brain tumor detection model — candidate training run")
+
+        artifacts = {"weights_path": staged_model_path}
+        input_schema = Schema([ColSpec("string", "image_base64")])
+        output_schema = Schema([
+            ColSpec("integer", "class_id"),
+            ColSpec("string", "class_name"),
+            ColSpec("double", "confidence"),
+            ColSpec("double", "x1"),
+            ColSpec("double", "y1"),
+            ColSpec("double", "x2"),
+            ColSpec("double", "y2"),
+        ])
+        from mlflow.types.schema import ParamSchema, ParamSpec
+        params_schema = ParamSchema([ParamSpec("conf", "double", 0.25)])
+        model_signature = ModelSignature(inputs=input_schema, outputs=output_schema, params=params_schema)
+        sample_b64 = ""
+        train_dir = None
+        if data_yaml_path and os.path.exists(data_yaml_path):
+            train_dir = os.path.join(os.path.dirname(os.path.abspath(data_yaml_path)), "images", "train")
+
+        if train_dir and os.path.exists(train_dir):
+            candidates = sorted(glob.glob(os.path.join(train_dir, "*.jpg")) + glob.glob(os.path.join(train_dir, "*.png")))
+            if candidates:
+                with open(candidates[0], "rb") as f:
+                    sample_b64 = base64.b64encode(f.read()).decode("utf-8")
+        if not sample_b64:
+            raise RuntimeError("Unable to generate YOLO input example: no training image found in prepared training split.")
+        sample_input = pd.DataFrame({"image_base64": [sample_b64]})
+
+        logged_info = mlflow.pyfunc.log_model(
+            name="yolov8_model",
+            python_model=YOLOv8BrainScanWrapper(),
+            artifacts=artifacts,
+            signature=model_signature,
+            input_example=sample_input,
+            metadata={
+                "task": "detect",
+                "architecture": "yolov8n",
+                "class_names": class_names,
+                "imgsz": hparams.get("imgsz", 244),
+            },
+        )
+
+        reg_version = mlflow.register_model(
+            model_uri=logged_info.model_uri,
+            name=registered_model_name,
+        )
+
+        if promote_to_production:
+            if not test_metrics:
+                raise RuntimeError(
+                    "Cannot assign production alias: no test metrics were recorded for this run. "
+                    "Run evaluation before promoting."
+                )
+            client = MlflowClient()
+            client.set_registered_model_alias(
+                name=registered_model_name,
+                alias=production_alias,
+                version=str(reg_version.version),
+            )
+
+        return run_id, registered_model_name, str(reg_version.version)
+
