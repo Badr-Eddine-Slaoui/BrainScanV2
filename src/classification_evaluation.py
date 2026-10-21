@@ -231,3 +231,45 @@ def plot_champion_confusion_matrix(
     plt.close(fig)
     return output_path
 
+
+def plot_all_validation_confusion_matrices(
+    val_predictions: Dict[str, np.ndarray],
+    y_val_int: np.ndarray,
+    classes: List[str],
+    catalog: Dict[str, Dict[str, str]],
+    output_path: str,
+) -> str:
+    fig, axes = plt.subplots(2, 2, figsize=(16, 14))
+    axes_flat = axes.flatten()
+
+    for idx, (key, y_pred) in enumerate(val_predictions.items()):
+        if idx >= 4:
+            break
+        cm = confusion_matrix(y_val_int, y_pred)
+        ax = axes_flat[idx]
+        info = catalog[key]
+        sns.heatmap(
+            cm,
+            annot=True,
+            fmt="d",
+            cmap="Blues",
+            xticklabels=classes,
+            yticklabels=classes,
+            cbar=False,
+            ax=ax,
+        )
+        ax.set_title(
+            f"{info['display_name']}\nVal Accuracy: {accuracy_score(y_val_int, y_pred):.2%}",
+            fontsize=12,
+            fontweight="bold",
+        )
+        ax.set_xlabel("Predicted Label")
+        ax.set_ylabel("True Label")
+
+    plt.suptitle("Comparative Validation Confusion Matrices — All Four Candidates", fontsize=15, y=0.99)
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    plt.savefig(output_path, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
+
