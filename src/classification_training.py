@@ -70,3 +70,31 @@ def build_model(num_classes: int, dropout_rate: float = 0.40) -> Tuple[Model, Mo
 
     model = Model(inputs=base_model.input, outputs=outputs)
     return model, base_model
+
+
+def plot_learning_curves(history: Dict[str, List[float]], output_path: str, title: str) -> str:
+    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+    epochs_range = range(1, len(history["loss"]) + 1)
+
+    axes[0].plot(epochs_range, history["loss"], label="Train Loss", color="#2563eb", lw=2)
+    axes[0].plot(epochs_range, history["val_loss"], label="Val Loss", color="#dc2626", lw=2)
+    axes[0].set_title(f"{title} — Loss Curves", fontsize=12, fontweight="bold")
+    axes[0].set_xlabel("Epoch")
+    axes[0].set_ylabel("Loss")
+    axes[0].legend()
+    axes[0].grid(True, linestyle="--", alpha=0.6)
+
+    axes[1].plot(epochs_range, history["accuracy"], label="Train Accuracy", color="#2563eb", lw=2)
+    axes[1].plot(epochs_range, history["val_accuracy"], label="Val Accuracy", color="#16a34a", lw=2)
+    axes[1].set_title(f"{title} — Accuracy Curves", fontsize=12, fontweight="bold")
+    axes[1].set_xlabel("Epoch")
+    axes[1].set_ylabel("Accuracy")
+    axes[1].legend()
+    axes[1].grid(True, linestyle="--", alpha=0.6)
+
+    plt.suptitle(title, fontsize=14, y=1.02)
+    plt.tight_layout()
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    plt.savefig(output_path, bbox_inches="tight")
+    plt.close(fig)
+    return output_path
