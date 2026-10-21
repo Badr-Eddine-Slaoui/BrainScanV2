@@ -242,3 +242,24 @@ def train_fine_tuning(
     elapsed = time.time() - t0
     return hist.history, best_loss_path, best_acc_path, elapsed
 
+
+def setup_mlflow(
+    tracking_uri: Optional[str] = None,
+    experiment_name: Optional[str] = None,
+    fallback_db_path: Optional[str] = None,
+) -> str:
+    target_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    exp_name = experiment_name or os.getenv("MLFLOW_EXPERIMENT_NAME", "BrainScanV2")
+
+    active_uri = target_uri
+    try:
+        with urllib.request.urlopen(target_uri, timeout=2):
+            mlflow.set_tracking_uri(target_uri)
+    except Exception:
+        fallback = fallback_db_path or "sqlite:///mlflow.db"
+        mlflow.set_tracking_uri(fallback)
+        active_uri = fallback
+
+    mlflow.set_experiment(exp_name)
+    return active_uri
+
