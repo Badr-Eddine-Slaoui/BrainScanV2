@@ -32,3 +32,22 @@ def configure_gpu(require_gpu: bool = False) -> List[str]:
     if require_gpu:
         raise RuntimeError("GPU acceleration is required for classification training, but no GPU was detected.")
     return []
+
+
+def load_training_data(
+    processed_dir: str
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, Dict[int, float], List[str]]:
+    X_train = np.load(os.path.join(processed_dir, "X_train.npy"))
+    y_train = np.load(os.path.join(processed_dir, "y_train.npy"))
+    X_val = np.load(os.path.join(processed_dir, "X_val.npy"))
+    y_val = np.load(os.path.join(processed_dir, "y_val.npy"))
+    classes = list(np.load(os.path.join(processed_dir, "label_classes.npy"), allow_pickle=True))
+
+    weights_file = os.path.join(processed_dir, "class_weights.npy")
+    if os.path.exists(weights_file):
+        raw_weights = np.load(weights_file)
+        class_weights = {i: float(raw_weights[i]) for i in range(len(raw_weights))}
+    else:
+        class_weights = {i: 1.0 for i in range(len(classes))}
+
+    return X_train, y_train, X_val, y_val, class_weights, classes
