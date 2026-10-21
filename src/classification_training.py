@@ -165,3 +165,80 @@ def train_feature_extraction(
     elapsed = time.time() - t0
     return hist.history, best_loss_path, best_acc_path, elapsed
 
+
+def train_fine_tuning(
+    model: Model,
+    base_model: Model,
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_val: np.ndarray,
+    y_val: np.ndarray,
+    class_weights: Dict[int, float],
+    hparams: Dict[str, object],
+    model_dir: str,
+) -> Tuple[Dict[str, List[float]], str, str, float]:
+    best_loss_path = os.path.join(model_dir, "brainscan_inceptionv3_best_finetuned.keras")
+    best_acc_path = os.path.join(model_dir, "brainscan_inceptionv3_best_finetuned_accuracy.keras")
+
+    base_model.trainable = True
+    fine_tune_at = len(base_model.layers) - int(hparams["fine_tune_last_n"])
+
+    for layer in base_model.layers[:fine_tune_at]:
+        layer.trainable = False
+
+    for layer in base_model.layers:
+        if isinstance(layer, tf.keras.layers.BatchNormalization):
+            layer.trainable = False
+
+    callbacks = [
+        ModelCheckpoint(
+            filepath=best_loss_path,
+            monitor="val_loss",
+            save_best_only=True,
+            mode="min",
+            verbose=0,
+        ),
+        ModelCheckpoint(
+            filepath=best_acc_path,
+            monitor="val_accuracy",
+            save_best_only=True,
+            mode="max",
+            verbose=0,
+        ),
+        EarlyStopping(
+            monitor="val_loss",
+            patience=8,
+            restore_best_weights=True,
+            verbose=0,
+        ),
+        ReduceLROnPlateau(
+            monitor="val_loss",
+            factor=0.5,
+            patience=3,
+            min_lr=1e-7,
+            verbose=0,
+        ),
+    ]
+
+    model.compile(
+        optimizer=tf.keras.optimizers.Adam(learning_rate=float(hparams["lr_fine_tuning"])),
+        loss=tf.keras.losses.CategoricalCrossentropy(
+            label_smoothing=float(hparams["label_smoothing"])
+        ),
+        metrics=["accuracy"],
+    )
+
+    t0 = time.time()
+    hist = model.fit(
+        X_train,
+        y_train,
+        validation_data=(X_val, y_val),
+        epochs=int(hparams["epochs_fine_tuning"]),
+        batch_size=int(hparams["batch_size"]),
+        class_weight=class_weights,
+        callbacks=callbacks,
+        verbose=1,
+    )
+    elapsed = time.time() - t0
+    return hist.history, best_loss_path, best_acc_path, elapsed
+
