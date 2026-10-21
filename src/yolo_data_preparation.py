@@ -53,3 +53,65 @@ def parse_and_validate_yolo_annotation(label_path: str) -> Tuple[bool, List[Tupl
         boxes.append((cls_id, xc, yc, w, h))
 
     return is_valid, boxes, errors
+
+
+def match_image_and_label_records(
+    source_dirs: List[Tuple[str, str]],
+    class_names: List[str] = CLASS_NAMES,
+    valid_exts: Set[str] = VALID_EXTENSIONS,
+) -> Tuple[List[Dict[str, object]], List[Dict[str, str]]]:
+    matched_records = []
+    unmatched_records = []
+
+    for split_tag, root_dir in source_dirs:
+        if not os.path.exists(root_dir):
+            continue
+
+        for cls_name in class_names:
+            cls_dir = os.path.join(root_dir, cls_name)
+            img_dir = os.path.join(cls_dir, "images")
+            lbl_dir = os.path.join(cls_dir, "labels")
+
+            if not os.path.isdir(img_dir) or not os.path.isdir(lbl_dir):
+                continue
+
+            img_map = {}
+            for f in os.listdir(img_dir):
+                ext = os.path.splitext(f)[1].lower()
+                if ext in valid_exts:
+                    base = os.path.splitext(f)[0]
+                    img_map[base] = os.path.join(img_dir, f)
+
+            lbl_map = {}
+            for f in os.listdir(lbl_dir):
+                if f.endswith(".txt"):
+                    base = os.path.splitext(f)[0]
+                    lbl_map[base] = os.path.join(lbl_dir, f)
+
+            common_bases = sorted(list(set(img_map.keys()) & set(lbl_map.keys())))
+            for base in common_bases:
+                matched_records.append({
+                    "split_source": split_tag,
+                    "class_name": cls_name,
+                    "basename": base,
+                    "image_path": img_map[base],
+                    "label_path": lbl_map[base],
+                })
+
+            for missing_base in set(img_map.keys()) - set(lbl_map.keys()):
+                unmatched_records.append({
+                    "class_name": cls_name,
+                    "basename": missing_base,
+                    "type": "missing_label",
+                    "path": img_map[missing_base],
+                })
+
+            for orphan_base in set(lbl_map.keys()) - set(img_map.keys()):
+                unmatched_records.append({
+                    "class_name": cls_name,
+                    "basename": orphan_base,
+                    "type": "orphan_label",
+                    "path": lbl_map[orphan_base],
+                })
+
+    return matched_records, unmatched_records
