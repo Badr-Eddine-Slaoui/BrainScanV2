@@ -216,3 +216,30 @@ def train_yolo_model(
     best_weights = os.path.join(project_dir, run_name, "weights", "best.pt")
     return results, best_weights, combined_args
 
+
+def evaluate_yolo_test_split(
+    best_weights_path: str,
+    data_yaml_path: str,
+    project_dir: str,
+) -> Dict[str, float]:
+    from ultralytics import YOLO
+
+    if not os.path.exists(best_weights_path):
+        return {}
+
+    test_model = YOLO(best_weights_path)
+    test_metrics = test_model.val(
+        data=data_yaml_path,
+        split="test",
+        project=project_dir,
+        name="yolov8n_test_eval",
+        verbose=False,
+    )
+
+    return {
+        "test_precision": float(test_metrics.box.mp),
+        "test_recall": float(test_metrics.box.mr),
+        "test_map50": float(test_metrics.box.map50),
+        "test_map50_95": float(test_metrics.box.map),
+    }
+
