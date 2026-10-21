@@ -263,3 +263,123 @@ def setup_mlflow(
     mlflow.set_experiment(exp_name)
     return active_uri
 
+
+def log_candidate_models_to_mlflow(
+    candidate_specs: List[Dict[str, object]],
+    X_val_sample: np.ndarray,
+    hparams: Dict[str, object],
+    base_model_layer_count: int,
+) -> List[Dict[str, str]]:
+    registered_runs = []
+
+    for item in candidate_specs:
+        run_name = str(item["run_name"])
+        registered_name = str(item["registered_model_name"])
+        model_path = str(item["model_path"])
+
+        if not os.path.exists(model_path):
+            continue
+
+        with mlflow.start_run(run_name=run_name) as run:
+            run_id = run.info.run_id
+
+            mlflow.set_tag("model_family", "InceptionV3")
+            mlflow.set_tag("mlflow.note.content", "BrainScan InceptionV3 candidate — " + str(item.get("phase", "")) + " checkpoint by " + str(item.get("checkpoint_metric", "")))
+            mlflow.set_tag("brainscan_version", "v2")
+            mlflow.set_tag("phase", str(item["phase"]))
+            mlflow.set_tag("checkpoint_metric", str(item["checkpoint_metric"]))
+            mlflow.set_tag("architecture", "InceptionV3-GoogLeNet")
+            mlflow.set_tag("pretrained_weights", "ImageNet")
+            mlflow.set_tag("num_classes", str(hparams["num_classes"]))
+            mlflow.set_tag("input_shape", "(224, 224, 3)")
+
+            mlflow.log_params({
+                "img_size": str(hparams["img_size"]),
+                "batch_size": int(hparams["batch_size"]),
+                "phase": str(item["phase"]),
+                "checkpoint_metric": str(item["checkpoint_metric"]),
+                "learning_rate": float(item["learning_rate"]),
+                "epochs": int(item["epochs"]),
+                "dropout_rate": float(hparams["dropout_rate"]),
+                "label_smoothing": float(hparams["label_smoothing"]),
+                "trainable_backbone_layers": int(item["trainable_backbone_layers"]),
+                "total_backbone_layers": base_model_layer_count,
+                "loss_function": "CategoricalCrossentropy",
+                "optimizer": "Adam",
+            })
+
+            hist = item["history"]
+            for ep in range(len(hist["loss"])):
+                mlflow.log_metric("loss", hist["loss"][ep], step=ep + 1)
+                mlflow.log_metric("accuracy", hist["accuracy"][ep], step=ep + 1)
+                mlflow.log_metric("val_loss", hist["val_loss"][ep], step=ep + 1)
+                mlflow.log_metric("val_accuracy", hist["val_accuracy"][ep], step=ep + 1)
+
+            mlflow.log_metric("eval_train_loss", float(item["train_loss"]))
+            mlflow.log_metric("eval_train_accuracy", float(item["train_accuracy"]))
+            mlflow.log_metric("eval_val_loss", float(item["val_loss"]))
+            mlflow.log_metric("eval_val_accuracy", float(item["val_accuracy"]))
+            mlflow.log_metric("val_loss", float(item["val_loss"]))
+            mlflow.log_metric("val_accuracy", float(item["val_accuracy"]))
+            if "val_macro_f1" in item:
+                mlflow.log_metric("val_macro_f1", float(item["val_macro_f1"]))
+            if "val_tumor_recall" in item:
+                mlflow.log_metric("val_tumor_recall", float(item["val_tumor_recall"]))
+            mlflow.log_metric("training_time_min", float(item["training_time_min"]))
+            if "val_macro_precision" in item:
+                mlflow.log_metric("val_macro_precision", float(item["val_macro_precision"]))
+            if "val_macro_recall" in item:
+                mlflow.log_metric("val_macro_recall", float(item["val_macro_recall"]))
+            if "val_weighted_f1" in item:
+                mlflow.log_metric("val_weighted_f1", float(item["val_weighted_f1"]))
+            mlflow.log_metric("eval_train_macro_f1", float(item.get("val_macro_f1", 0.0)))
+            mlflow.log_metric("eval_train_tumor_recall", float(item.get("val_tumor_recall", 0.0)))
+
+            plot_file = str(item.get("plot_path", ""))
+            if plot_file and os.path.exists(plot_file):
+                mlflow.log_artifact(plot_file)
+
+            hist_file = str(item.get("history_json_path", ""))
+            if hist_file and os.path.exists(hist_file):
+                mlflow.log_artifact(hist_file)
+
+            mlflow.log_artifact(model_path)
+
+            loaded_candidate = tf.keras.models.load_model(model_path)
+            sample_preds = loaded_candidate.predict(X_val_sample, verbose=0)
+            sig = infer_signature(X_val_sample, sample_preds)
+
+            mlflow.tensorflow.log_model(
+                model=loaded_candidate,
+                name="model",
+                signature=sig,
+                input_example=X_val_sample,
+                registered_model_name=registered_name,
+            )
+
+            registered_ver = None
+            registration_status = "unresolved"
+            try:
+                client = MlflowClient()
+                v_list = client.search_model_versions(f"name = '{registered_name}'")
+                if v_list:
+                    match_v = next((v for v in v_list if getattr(v, "run_id", None) == run_id), None)
+                    if match_v is not None and getattr(match_v, "version", None):
+                        registered_ver = str(match_v.version)
+                        registration_status = "resolved"
+            except Exception:
+                registered_ver = None
+                registration_status = "unresolved"
+
+            registered_runs.append({
+                "candidate_key": item.get("candidate_key", run_name),
+                "run_name": run_name,
+                "run_id": run_id,
+                "registered_model_name": registered_name,
+                "registered_version": registered_ver,
+                "checkpoint_path": model_path,
+                "registration_status": registration_status,
+            })
+
+    return registered_runs
+
