@@ -273,3 +273,76 @@ def plot_all_validation_confusion_matrices(
     plt.close(fig)
     return output_path
 
+
+def stage_production_champion(
+    champion_key: str,
+    champion_val_metrics: Dict[str, float],
+    champion_test_metrics: Dict[str, float],
+    catalog: Dict[str, Dict[str, str]],
+    model_dir: str,
+    processed_dir: str,
+    classes: List[str],
+    mlflow_registered_model: str,
+    mlflow_run_id: Optional[str],
+    mlflow_registered_version: Optional[str],
+    production_alias: str,
+) -> Dict[str, object]:
+    info = catalog[champion_key]
+    champion_path = info["path"]
+    champion_name = info["display_name"]
+
+    prod_dir = os.path.join(model_dir, "production")
+    os.makedirs(prod_dir, exist_ok=True)
+
+    prod_model_dest = os.path.join(prod_dir, "brainscan_inceptionv3_champion.keras")
+
+    if os.path.exists(champion_path):
+        shutil.copy2(champion_path, prod_model_dest)
+
+    labels_src = os.path.join(processed_dir, "label_classes.npy")
+    if os.path.exists(labels_src):
+        shutil.copy2(labels_src, os.path.join(prod_dir, "label_classes.npy"))
+
+    metadata = {
+        "model_key": champion_key,
+        "model_name": champion_name,
+        "source_checkpoint": champion_path,
+        "architecture": "InceptionV3 (GoogLeNet V3)",
+        "input_resolution": [224, 224, 3],
+        "pixel_scaling": "[-1.0, 1.0] via InceptionV3 preprocess_input",
+        "class_mapping": {idx: cls_name for idx, cls_name in enumerate(classes)},
+        "classes": classes,
+        "mlflow_registered_model": mlflow_registered_model,
+        "mlflow_run_id": mlflow_run_id,
+        "mlflow_registered_version": mlflow_registered_version,
+        "production_alias": production_alias,
+        "selection_basis": "Validation set — Highest Macro F1, Highest Tumor Recall, Lowest Validation Loss",
+        "selection_metrics": {
+            "val_loss": champion_val_metrics["Loss"],
+            "val_accuracy": champion_val_metrics["Accuracy"],
+            "val_macro_f1": champion_val_metrics["Macro F1"],
+            "val_tumor_recall": champion_val_metrics["Tumor Recall"],
+        },
+        "final_test_metrics": {
+            "test_loss": champion_test_metrics["Loss"],
+            "test_accuracy": champion_test_metrics["Accuracy"],
+            "test_macro_precision": champion_test_metrics["Macro Precision"],
+            "test_macro_recall": champion_test_metrics["Macro Recall"],
+            "test_macro_f1": champion_test_metrics["Macro F1"],
+            "test_tumor_recall": champion_test_metrics["Tumor Recall"],
+        },
+    }
+
+    meta_file = os.path.join(prod_dir, "production_metadata.json")
+    with open(meta_file, "w") as f:
+        json.dump(metadata, f, indent=2)
+
+    return {
+        "champion_key": champion_key,
+        "champion_name": champion_name,
+        "champion_mlflow_name": mlflow_registered_model,
+        "production_model_path": prod_model_dest,
+        "metadata_path": meta_file,
+        "metadata": metadata,
+    }
+
