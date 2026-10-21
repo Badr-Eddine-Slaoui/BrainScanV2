@@ -383,3 +383,230 @@ def log_candidate_models_to_mlflow(
 
     return registered_runs
 
+
+def pipeline(
+    processed_dir: Optional[str] = None,
+    model_dir: Optional[str] = None,
+    reports_dir: Optional[str] = None,
+    tracking_uri: Optional[str] = None,
+    experiment_name: Optional[str] = None,
+    require_gpu: bool = False,
+) -> Dict[str, object]:
+    base_dir = Path(__file__).resolve().parent.parent
+    if processed_dir is None or model_dir is None or reports_dir is None:
+        from src.notebook_run_utils import get_or_create_notebook_run_tag, get_notebook_artifact_paths
+        run_tag = get_or_create_notebook_run_tag(base_dir / "reports", base_dir / "model", base_dir / "data")
+        paths = get_notebook_artifact_paths(run_tag, base_dir / "reports", base_dir / "model", base_dir / "data")
+        proc_dir = processed_dir or str(paths["data_processed"])
+        mdl_dir = model_dir or str(paths["model_classifier"])
+        rep_dir = reports_dir or str(paths["reports_classifier"])
+    else:
+        proc_dir = processed_dir
+        mdl_dir = model_dir
+        rep_dir = reports_dir
+
+    os.makedirs(mdl_dir, exist_ok=True)
+    os.makedirs(rep_dir, exist_ok=True)
+
+    gpu_devices = configure_gpu(require_gpu=require_gpu)
+
+    X_train, y_train, X_val, y_val, class_weights, classes = load_training_data(proc_dir)
+
+    hparams = {
+        "img_size": (224, 224),
+        "batch_size": 32,
+        "lr_feature_extraction": 4e-4,
+        "lr_fine_tuning": 3e-5,
+        "epochs_feature_extraction": 60,
+        "epochs_fine_tuning": 50,
+        "fine_tune_last_n": 100,
+        "dropout_rate": 0.40,
+        "label_smoothing": 0.01,
+        "num_classes": len(classes),
+    }
+
+    model, base_model = build_model(len(classes), float(hparams["dropout_rate"]))
+
+    hist_fe, fe_best_loss, fe_best_acc, fe_time = train_feature_extraction(
+        model=model,
+        X_train=X_train,
+        y_train=y_train,
+        X_val=X_val,
+        y_val=y_val,
+        class_weights=class_weights,
+        hparams=hparams,
+        model_dir=mdl_dir,
+    )
+
+    plot_fe_path = os.path.join(rep_dir, "learning_curves_feature_extraction.png")
+    plot_learning_curves(hist_fe, plot_fe_path, "InceptionV3 Feature Extraction")
+
+    hist_ft, ft_best_loss, ft_best_acc, ft_time = train_fine_tuning(
+        model=model,
+        base_model=base_model,
+        X_train=X_train,
+        y_train=y_train,
+        X_val=X_val,
+        y_val=y_val,
+        class_weights=class_weights,
+        hparams=hparams,
+        model_dir=mdl_dir,
+    )
+
+    plot_ft_path = os.path.join(rep_dir, "learning_curves_fine_tuning.png")
+    plot_learning_curves(hist_ft, plot_ft_path, "InceptionV3 Fine-Tuning")
+
+    hist_path_fe = os.path.join(mdl_dir, "training_history_feature_extraction.json")
+    hist_path_ft = os.path.join(mdl_dir, "training_history_fine_tuning.json")
+    with open(hist_path_fe, "w") as f:
+        json.dump(hist_fe, f, indent=2)
+    with open(hist_path_ft, "w") as f:
+        json.dump(hist_ft, f, indent=2)
+
+    active_tracking_uri = setup_mlflow(
+        tracking_uri=tracking_uri,
+        experiment_name=experiment_name,
+        fallback_db_path=f"sqlite:///{os.path.join(mdl_dir, '..', 'mlflow.db')}",
+    )
+
+    def eval_candidate(path: str) -> Tuple[float, float, float, float, float, float]:
+        cand = tf.keras.models.load_model(path)
+        tr = cand.evaluate(X_train, y_train, verbose=0, return_dict=True)
+        va = cand.evaluate(X_val, y_val, verbose=0, return_dict=True)
+        va_preds = cand.predict(X_val, verbose=0)
+        y_val_int = np.argmax(y_val, axis=1)
+        va_preds_int = np.argmax(va_preds, axis=1)
+        v_macro_f1 = float(f1_score(y_val_int, va_preds_int, average="macro", zero_division=0))
+        tumor_indices = [i for i, c in enumerate(classes) if c != "No Tumor"] if classes else [0, 1, 3]
+        y_true_binary = [1 if y in tumor_indices else 0 for y in y_val_int]
+        y_pred_binary = [1 if p in tumor_indices else 0 for p in va_preds_int]
+        v_tumor_rec = float(recall_score(y_true_binary, y_pred_binary, zero_division=0))
+        return float(tr["loss"]), float(tr["accuracy"]), float(va["loss"]), float(va["accuracy"]), v_macro_f1, v_tumor_rec
+
+    fe_loss_tr_l, fe_loss_tr_a, fe_loss_va_l, fe_loss_va_a, fe_loss_va_f1, fe_loss_va_rec = eval_candidate(fe_best_loss)
+    fe_acc_tr_l, fe_acc_tr_a, fe_acc_va_l, fe_acc_va_a, fe_acc_va_f1, fe_acc_va_rec = eval_candidate(fe_best_acc)
+    ft_loss_tr_l, ft_loss_tr_a, ft_loss_va_l, ft_loss_va_a, ft_loss_va_f1, ft_loss_va_rec = eval_candidate(ft_best_loss)
+    ft_acc_tr_l, ft_acc_tr_a, ft_acc_va_l, ft_acc_va_a, ft_acc_va_f1, ft_acc_va_rec = eval_candidate(ft_best_acc)
+
+    candidate_specs = [
+        {
+            "candidate_key": "FE_BestLoss",
+            "history_json_path": hist_path_fe,
+            "run_name": "InceptionV3_FeatureExtraction_BestLoss",
+            "registered_model_name": "BrainScan_InceptionV3_FeatureExtraction_BestLoss",
+            "model_path": fe_best_loss,
+            "phase": "feature_extraction",
+            "checkpoint_metric": "val_loss",
+            "learning_rate": hparams["lr_feature_extraction"],
+            "epochs": hparams["epochs_feature_extraction"],
+            "trainable_backbone_layers": 0,
+            "train_loss": fe_loss_tr_l,
+            "train_accuracy": fe_loss_tr_a,
+            "val_loss": fe_loss_va_l,
+            "val_accuracy": fe_loss_va_a,
+            "val_macro_f1": fe_loss_va_f1,
+            "val_tumor_recall": fe_loss_va_rec,
+            "history": hist_fe,
+            "plot_path": plot_fe_path,
+            "training_time_min": fe_time / 60.0,
+        },
+        {
+            "candidate_key": "FE_BestAcc",
+            "history_json_path": hist_path_fe,
+            "run_name": "InceptionV3_FeatureExtraction_BestAccuracy",
+            "registered_model_name": "BrainScan_InceptionV3_FeatureExtraction_BestAccuracy",
+            "model_path": fe_best_acc,
+            "phase": "feature_extraction",
+            "checkpoint_metric": "val_accuracy",
+            "learning_rate": hparams["lr_feature_extraction"],
+            "epochs": hparams["epochs_feature_extraction"],
+            "trainable_backbone_layers": 0,
+            "train_loss": fe_acc_tr_l,
+            "train_accuracy": fe_acc_tr_a,
+            "val_loss": fe_acc_va_l,
+            "val_accuracy": fe_acc_va_a,
+            "val_macro_f1": fe_acc_va_f1,
+            "val_tumor_recall": fe_acc_va_rec,
+            "history": hist_fe,
+            "plot_path": plot_fe_path,
+            "training_time_min": fe_time / 60.0,
+        },
+        {
+            "candidate_key": "FT_BestLoss",
+            "history_json_path": hist_path_ft,
+            "run_name": "InceptionV3_FineTuning_BestLoss",
+            "registered_model_name": "BrainScan_InceptionV3_FineTuning_BestLoss",
+            "model_path": ft_best_loss,
+            "phase": "fine_tuning",
+            "checkpoint_metric": "val_loss",
+            "learning_rate": hparams["lr_fine_tuning"],
+            "epochs": hparams["epochs_fine_tuning"],
+            "trainable_backbone_layers": int(hparams["fine_tune_last_n"]),
+            "train_loss": ft_loss_tr_l,
+            "train_accuracy": ft_loss_tr_a,
+            "val_loss": ft_loss_va_l,
+            "val_accuracy": ft_loss_va_a,
+            "val_macro_f1": ft_loss_va_f1,
+            "val_tumor_recall": ft_loss_va_rec,
+            "history": hist_ft,
+            "plot_path": plot_ft_path,
+            "training_time_min": ft_time / 60.0,
+        },
+        {
+            "candidate_key": "FT_BestAcc",
+            "history_json_path": hist_path_ft,
+            "run_name": "InceptionV3_FineTuning_BestAccuracy",
+            "registered_model_name": "BrainScan_InceptionV3_FineTuning_BestAccuracy",
+            "model_path": ft_best_acc,
+            "phase": "fine_tuning",
+            "checkpoint_metric": "val_accuracy",
+            "learning_rate": hparams["lr_fine_tuning"],
+            "epochs": hparams["epochs_fine_tuning"],
+            "trainable_backbone_layers": int(hparams["fine_tune_last_n"]),
+            "train_loss": ft_acc_tr_l,
+            "train_accuracy": ft_acc_tr_a,
+            "val_loss": ft_acc_va_l,
+            "val_accuracy": ft_acc_va_a,
+            "val_macro_f1": ft_acc_va_f1,
+            "val_tumor_recall": ft_acc_va_rec,
+            "history": hist_ft,
+            "plot_path": plot_ft_path,
+            "training_time_min": ft_time / 60.0,
+        },
+    ]
+
+    registered_runs = log_candidate_models_to_mlflow(
+        candidate_specs=candidate_specs,
+        X_val_sample=X_val[:2],
+        hparams=hparams,
+        base_model_layer_count=len(base_model.layers),
+    )
+
+    candidates_meta = {}
+    for r in registered_runs:
+        k = r.get("candidate_key")
+        if k:
+            candidates_meta[k] = r
+    candidates_meta_file = os.path.join(mdl_dir, "classification_candidates_metadata.json")
+    with open(candidates_meta_file, "w") as f:
+        json.dump(candidates_meta, f, indent=2)
+
+    return {
+        "status": "success",
+        "gpus": gpu_devices,
+        "classes": classes,
+        "tracking_uri": active_tracking_uri,
+        "registered_runs": registered_runs,
+        "history_files": {
+            "feature_extraction": hist_path_fe,
+            "fine_tuning": hist_path_ft,
+        },
+        "plot_files": {
+            "feature_extraction": plot_fe_path,
+            "fine_tuning": plot_ft_path,
+        },
+    }
+
+
+if __name__ == "__main__":
+    pipeline()
