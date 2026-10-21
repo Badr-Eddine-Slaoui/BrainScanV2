@@ -54,3 +54,36 @@ def load_test_data(processed_dir: str) -> Tuple[np.ndarray, np.ndarray, List[str
     classes = list(np.load(os.path.join(processed_dir, "label_classes.npy"), allow_pickle=True))
     return X_test, y_test, classes
 
+
+def get_model_catalog(model_dir: str) -> Dict[str, Dict[str, str]]:
+    return {
+        "FE_BestLoss": {
+            "display_name": "InceptionV3 FE (Best Val Loss)",
+            "path": os.path.join(model_dir, "brainscan_inceptionv3_best.keras"),
+            "phase": "Feature Extraction",
+            "criterion": "Min Validation Loss",
+            "mlflow_name": "BrainScan_InceptionV3_FeatureExtraction_BestLoss",
+        },
+        "FE_BestAcc": {
+            "display_name": "InceptionV3 FE (Best Val Accuracy)",
+            "path": os.path.join(model_dir, "brainscan_inceptionv3_best_accuracy.keras"),
+            "phase": "Feature Extraction",
+            "criterion": "Max Validation Accuracy",
+            "mlflow_name": "BrainScan_InceptionV3_FeatureExtraction_BestAccuracy",
+        },
+        "FT_BestLoss": {
+            "display_name": "InceptionV3 FT (Best Val Loss)",
+            "path": os.path.join(model_dir, "brainscan_inceptionv3_best_finetuned.keras"),
+            "phase": "Fine-Tuning",
+            "criterion": "Min Validation Loss",
+            "mlflow_name": "BrainScan_InceptionV3_FineTuning_BestLoss",
+        },
+        "FT_BestAcc": {
+            "display_name": "InceptionV3 FT (Best Val Accuracy)",
+            "path": os.path.join(model_dir, "brainscan_inceptionv3_best_finetuned_accuracy.keras"),
+            "phase": "Fine-Tuning",
+            "criterion": "Max Validation Accuracy",
+            "mlflow_name": "BrainScan_InceptionV3_FineTuning_BestAccuracy",
+        },
+    }
+
