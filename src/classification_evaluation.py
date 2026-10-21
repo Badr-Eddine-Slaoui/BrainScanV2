@@ -346,3 +346,121 @@ def stage_production_champion(
         "metadata": metadata,
     }
 
+
+def update_mlflow_production_alias(
+    registered_model_name: str,
+    alias: str = "production",
+    tracking_uri: Optional[str] = None,
+    source_run_id: Optional[str] = None,
+    expected_version: Optional[str] = None,
+) -> Tuple[bool, Optional[str], Optional[str], str, bool]:
+    if not source_run_id:
+        return False, None, None, "unresolved candidate registration: source run ID is missing", True
+    if not expected_version:
+        return False, None, None, "unresolved candidate registration: expected registered version is missing", True
+
+    target_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    try:
+        with urllib.request.urlopen(target_uri, timeout=2):
+            pass
+    except Exception as exc:
+        return False, None, None, f"MLflow tracking server unreachable at {target_uri}: {exc}", True
+
+    try:
+        client = MlflowClient(tracking_uri=target_uri)
+
+        prior_prod_version = None
+        try:
+            prior_prod_obj = client.get_model_version_by_alias(registered_model_name, alias)
+            if prior_prod_obj and getattr(prior_prod_obj, "version", None):
+                prior_prod_version = str(prior_prod_obj.version)
+        except Exception:
+            prior_prod_version = None
+
+        prior_champ_version = None
+        try:
+            prior_champ_obj = client.get_model_version_by_alias(registered_model_name, "Champion")
+            if prior_champ_obj and getattr(prior_champ_obj, "version", None):
+                prior_champ_version = str(prior_champ_obj.version)
+        except Exception:
+            prior_champ_version = None
+
+        versions = client.search_model_versions(f"name = '{registered_model_name}'")
+        if not versions:
+            return False, None, None, f"no registered model versions found for '{registered_model_name}'", True
+
+        matching_versions = [v for v in versions if getattr(v, "run_id", None) == source_run_id]
+        if not matching_versions:
+            return False, None, None, f"model identity mismatch: no version of '{registered_model_name}' matches source run ID '{source_run_id}'", True
+
+        target_version_obj = matching_versions[0]
+        actual_version = str(target_version_obj.version)
+        if str(expected_version) != actual_version:
+            return False, None, None, f"model identity mismatch: version '{actual_version}' for run '{source_run_id}' does not match expected version '{expected_version}'", True
+
+        if getattr(target_version_obj, "run_id", None) != source_run_id:
+            return False, None, None, "pre-promotion verification failed: run ID mismatch", True
+
+        def _rollback_aliases() -> bool:
+            p_restored = False
+            c_restored = False
+            try:
+                if prior_prod_version:
+                    client.set_registered_model_alias(registered_model_name, alias, prior_prod_version)
+                    chk = client.get_model_version_by_alias(registered_model_name, alias)
+                    p_restored = bool(chk and str(chk.version) == str(prior_prod_version))
+                else:
+                    client.delete_registered_model_alias(registered_model_name, alias)
+                    p_restored = True
+            except Exception:
+                p_restored = False
+
+            try:
+                if prior_champ_version:
+                    client.set_registered_model_alias(registered_model_name, "Champion", prior_champ_version)
+                    chk = client.get_model_version_by_alias(registered_model_name, "Champion")
+                    c_restored = bool(chk and str(chk.version) == str(prior_champ_version))
+                else:
+                    client.delete_registered_model_alias(registered_model_name, "Champion")
+                    c_restored = True
+            except Exception:
+                c_restored = False
+
+            return p_restored and c_restored
+
+        alias_assigned = False
+        try:
+            client.set_registered_model_alias(registered_model_name, alias, actual_version)
+            alias_assigned = True
+            client.set_registered_model_alias(registered_model_name, "Champion", actual_version)
+        except Exception as assign_err:
+            if alias_assigned:
+                restored = _rollback_aliases()
+                if restored:
+                    return False, None, None, f"alias assignment failed: {assign_err}; previous aliases successfully restored", True
+                return False, None, None, f"alias assignment failed: {assign_err}; warning: partial promotion failure occurred and previous aliases could not be guaranteed", False
+            return False, None, None, f"alias assignment failed: {assign_err}", True
+
+        readback_alias_v = client.get_model_version_by_alias(registered_model_name, alias)
+        readback_champ_v = client.get_model_version_by_alias(registered_model_name, "Champion")
+
+        verification_failure = None
+        if not readback_alias_v or str(readback_alias_v.version) != actual_version:
+            verification_failure = f"post-assignment verification failed: alias '{alias}' does not point to version '{actual_version}'"
+        elif getattr(readback_alias_v, "run_id", None) != source_run_id:
+            verification_failure = f"post-assignment verification failed: version under alias '{alias}' has run ID mismatch"
+        elif not readback_champ_v or str(readback_champ_v.version) != actual_version:
+            verification_failure = f"post-assignment verification failed: alias 'Champion' does not point to version '{actual_version}'"
+        elif getattr(readback_champ_v, "run_id", None) != source_run_id:
+            verification_failure = f"post-assignment verification failed: version under alias 'Champion' has run ID mismatch"
+
+        if verification_failure:
+            restored = _rollback_aliases()
+            if restored:
+                return False, None, None, f"{verification_failure}; previous aliases successfully restored ({prior_prod_version})", True
+            return False, None, None, f"{verification_failure}; warning: partial promotion failure occurred and previous aliases could not be guaranteed", False
+
+        return True, actual_version, source_run_id, "success", True
+    except Exception as exc:
+        return False, None, None, f"MLflow alias assignment or verification exception: {exc}", False
+
