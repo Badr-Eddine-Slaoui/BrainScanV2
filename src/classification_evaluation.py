@@ -464,3 +464,223 @@ def update_mlflow_production_alias(
     except Exception as exc:
         return False, None, None, f"MLflow alias assignment or verification exception: {exc}", False
 
+
+def pipeline(
+    processed_dir: Optional[str] = None,
+    model_dir: Optional[str] = None,
+    reports_dir: Optional[str] = None,
+    tracking_uri: Optional[str] = None,
+) -> Dict[str, object]:
+    base_dir = Path(__file__).resolve().parent.parent
+    if processed_dir is None or model_dir is None or reports_dir is None:
+        from src.notebook_run_utils import get_or_create_notebook_run_tag, get_notebook_artifact_paths
+        run_tag = get_or_create_notebook_run_tag(base_dir / "reports", base_dir / "model", base_dir / "data")
+        paths = get_notebook_artifact_paths(run_tag, base_dir / "reports", base_dir / "model", base_dir / "data")
+        proc_dir = processed_dir or str(paths["data_processed"])
+        mdl_dir = model_dir or str(paths["model_classifier"])
+        rep_dir = reports_dir or str(paths["reports_classifier"])
+    else:
+        proc_dir = processed_dir
+        mdl_dir = model_dir
+        rep_dir = reports_dir
+
+    configure_gpu()
+
+    X_val, y_val, X_test, y_test, classes = load_split_data(proc_dir)
+    y_val_int = np.argmax(y_val, axis=1)
+
+    catalog = get_model_catalog(mdl_dir)
+
+    val_predictions, val_metrics = evaluate_all_candidates_on_validation(catalog, X_val, y_val, classes)
+
+    if not val_metrics:
+        raise RuntimeError("No candidate models could be evaluated from " + mdl_dir)
+
+    val_cm_path = os.path.join(rep_dir, "validation_comparative_confusion_matrices.png")
+    plot_all_validation_confusion_matrices(val_predictions, y_val_int, classes, catalog, val_cm_path)
+
+    val_csv_path = os.path.join(rep_dir, "validation_model_comparison_metrics.csv")
+    build_validation_comparison_dataframe(val_metrics, catalog, val_csv_path)
+
+    champion_key = select_champion_from_validation(val_metrics, catalog)
+    champion_val_metrics = val_metrics[champion_key]
+    champion_info = catalog[champion_key]
+
+    y_true_int, y_pred_int, test_metrics = evaluate_single_candidate_on_test(
+        champion_key, catalog, X_test, y_test, classes
+    )
+
+    test_cm_path = os.path.join(rep_dir, "champion_test_confusion_matrix.png")
+    plot_champion_confusion_matrix(y_true_int, y_pred_int, classes, champion_info["display_name"], test_cm_path)
+
+    candidates_meta_file = os.path.join(mdl_dir, "classification_candidates_metadata.json")
+    candidate_run_id = None
+    candidate_version = None
+    candidate_model_name = None
+    candidate_reg_status = None
+    if os.path.exists(candidates_meta_file):
+        try:
+            with open(candidates_meta_file, "r") as cm_f:
+                c_meta = json.load(cm_f)
+            if champion_key in c_meta:
+                candidate_run_id = c_meta[champion_key].get("run_id")
+                candidate_version = c_meta[champion_key].get("registered_version")
+                candidate_model_name = c_meta[champion_key].get("registered_model_name")
+                candidate_reg_status = c_meta[champion_key].get("registration_status")
+        except Exception:
+            pass
+
+    expected_model_name = champion_info.get("mlflow_name")
+    if (
+        candidate_reg_status == "unresolved"
+        or not candidate_run_id
+        or not candidate_version
+        or not candidate_model_name
+        or str(candidate_model_name) != str(expected_model_name)
+    ):
+        promotion_success = False
+        assigned_version = None
+        resolved_run_id = None
+        restoration_guaranteed = True
+        promotion_error = f"Candidate '{champion_key}' identity check failed (status={candidate_reg_status}, model={candidate_model_name}, expected={expected_model_name}, version={candidate_version}, run_id={candidate_run_id}); refusing production promotion"
+    else:
+        try:
+            from mlflow.tracking import MlflowClient as _PrePromotionClient
+            _pre_client = _PrePromotionClient(tracking_uri=tracking_uri)
+            _pre_val_map = {
+                "val_loss": float(champion_val_metrics["Loss"]),
+                "val_accuracy": float(champion_val_metrics["Accuracy"]),
+                "val_macro_f1": float(champion_val_metrics["Macro F1"]),
+                "val_tumor_recall": float(champion_val_metrics["Tumor Recall"]),
+                "val_macro_precision": float(champion_val_metrics.get("Macro Precision", 0.0)),
+                "val_macro_recall": float(champion_val_metrics.get("Macro Recall", 0.0)),
+                "val_weighted_f1": float(champion_val_metrics.get("Weighted F1", 0.0)),
+            }
+            for _mk, _mv in _pre_val_map.items():
+                _pre_client.log_metric(candidate_run_id, _mk, _mv)
+            _pre_test_map = {
+                "test_loss": float(test_metrics["Loss"]),
+                "test_accuracy": float(test_metrics["Accuracy"]),
+                "test_macro_precision": float(test_metrics["Macro Precision"]),
+                "test_macro_recall": float(test_metrics["Macro Recall"]),
+                "test_macro_f1": float(test_metrics["Macro F1"]),
+                "test_tumor_recall": float(test_metrics["Tumor Recall"]),
+                "test_weighted_f1": float(test_metrics.get("Weighted F1", 0.0)),
+            }
+            for _mk, _mv in _pre_test_map.items():
+                _pre_client.log_metric(candidate_run_id, _mk, _mv)
+        except Exception:
+            pass
+        promotion_success, assigned_version, resolved_run_id, promotion_error, restoration_guaranteed = update_mlflow_production_alias(
+            registered_model_name=expected_model_name,
+            alias="production",
+            tracking_uri=tracking_uri,
+            source_run_id=candidate_run_id,
+            expected_version=candidate_version,
+        )
+
+    if promotion_success and assigned_version and resolved_run_id:
+        staging_info = stage_production_champion(
+            champion_key=champion_key,
+            champion_val_metrics=champion_val_metrics,
+            champion_test_metrics=test_metrics,
+            catalog=catalog,
+            model_dir=mdl_dir,
+            processed_dir=proc_dir,
+            classes=classes,
+            mlflow_registered_model=champion_info["mlflow_name"],
+            mlflow_run_id=resolved_run_id,
+            mlflow_registered_version=assigned_version,
+            production_alias="production",
+        )
+        metadata_path = staging_info["metadata_path"]
+        pipeline_status = "success"
+        promotion_status = "promoted"
+        try:
+            import mlflow as _mlflow_log
+            _mlflow_log.set_tracking_uri(tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000"))
+            with _mlflow_log.start_run(run_id=resolved_run_id):
+                if os.path.exists(metadata_path):
+                    _mlflow_log.log_artifact(metadata_path, artifact_path="production")
+                if os.path.exists(val_cm_path):
+                    _mlflow_log.log_artifact(val_cm_path, artifact_path="reports")
+                if os.path.exists(test_cm_path):
+                    _mlflow_log.log_artifact(test_cm_path, artifact_path="reports")
+                if os.path.exists(val_csv_path):
+                    _mlflow_log.log_artifact(val_csv_path, artifact_path="reports")
+                _labels_src = os.path.join(proc_dir, "label_classes.npy")
+                if os.path.exists(_labels_src):
+                    _mlflow_log.log_artifact(_labels_src, artifact_path="production")
+                _mdl_dir = staging_info["production_model_path"]
+                if os.path.exists(_mdl_dir):
+                    _mlflow_log.log_artifact(_mdl_dir, artifact_path="production")
+                _mlflow_log.set_tag("production_promoted", "true")
+                _mlflow_log.set_tag("champion_key", champion_key)
+                _mlflow_log.set_tag("production_alias", "production")
+        except Exception:
+            pass
+        try:
+            client = MlflowClient(tracking_uri=tracking_uri)
+            val_metric_map = {
+                "val_loss": float(champion_val_metrics["Loss"]),
+                "val_accuracy": float(champion_val_metrics["Accuracy"]),
+                "val_macro_f1": float(champion_val_metrics["Macro F1"]),
+                "val_tumor_recall": float(champion_val_metrics["Tumor Recall"]),
+                "val_macro_precision": float(champion_val_metrics.get("Macro Precision", 0.0)),
+                "val_macro_recall": float(champion_val_metrics.get("Macro Recall", 0.0)),
+                "val_weighted_f1": float(champion_val_metrics.get("Weighted F1", 0.0)),
+            }
+            for mk, mv in val_metric_map.items():
+                client.log_metric(resolved_run_id, mk, mv)
+            test_metric_map = {
+                "test_loss": float(test_metrics["Loss"]),
+                "test_accuracy": float(test_metrics["Accuracy"]),
+                "test_macro_precision": float(test_metrics["Macro Precision"]),
+                "test_macro_recall": float(test_metrics["Macro Recall"]),
+                "test_macro_f1": float(test_metrics["Macro F1"]),
+                "test_tumor_recall": float(test_metrics["Tumor Recall"]),
+                "test_weighted_f1": float(test_metrics.get("Weighted F1", 0.0)),
+            }
+            for mk, mv in test_metric_map.items():
+                client.log_metric(resolved_run_id, mk, mv)
+            if os.path.exists(candidates_meta_file):
+                with open(candidates_meta_file, "r") as cm_f:
+                    c_meta_all = json.load(cm_f)
+                for cand_k, cand_m in val_metrics.items():
+                    c_run = c_meta_all.get(cand_k, {}).get("run_id") if isinstance(c_meta_all, dict) else None
+                    if c_run:
+                        client.log_metric(c_run, "val_loss", float(cand_m["Loss"]))
+                        client.log_metric(c_run, "val_accuracy", float(cand_m["Accuracy"]))
+                        client.log_metric(c_run, "val_macro_f1", float(cand_m["Macro F1"]))
+                        client.log_metric(c_run, "val_tumor_recall", float(cand_m["Tumor Recall"]))
+        except Exception:
+            pass
+    else:
+        metadata_path = None
+        pipeline_status = "promotion_failed"
+        if restoration_guaranteed:
+            promotion_status = "unpromoted_previous_preserved"
+        else:
+            promotion_status = "partial_promotion_failure"
+
+    return {
+        "status": pipeline_status,
+        "promotion_status": promotion_status,
+        "promotion_error": promotion_error if not promotion_success else None,
+        "evaluated_models": list(val_metrics.keys()),
+        "champion": champion_info["display_name"],
+        "champion_key": champion_key,
+        "champion_mlflow_name": champion_info["mlflow_name"],
+        "assigned_version": assigned_version,
+        "verified_run_id": resolved_run_id,
+        "val_metrics_csv": val_csv_path,
+        "val_confusion_matrix_plot": val_cm_path,
+        "test_confusion_matrix_plot": test_cm_path,
+        "metadata_path": metadata_path,
+        "selection_val_metrics": champion_val_metrics,
+        "final_test_metrics": test_metrics,
+    }
+
+
+if __name__ == "__main__":
+    pipeline()
