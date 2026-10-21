@@ -117,3 +117,39 @@ class YOLOv8BrainScanWrapper(mlflow.pyfunc.PythonModel):
             "x2": "float64",
             "y2": "float64",
         })
+
+
+def check_device(require_gpu: bool = False) -> str:
+    if torch.cuda.is_available():
+        return "0"
+    if require_gpu:
+        raise RuntimeError("GPU acceleration is required for YOLOv8 training, but CUDA is unavailable.")
+    return "cpu"
+
+
+def load_dataset_config(yaml_path: str) -> Dict[str, object]:
+    if not os.path.exists(yaml_path):
+        raise FileNotFoundError(f"data.yaml not found at {yaml_path}")
+    with open(yaml_path, "r", encoding="utf-8") as f:
+        data = yaml.safe_load(f)
+    return data
+
+
+def setup_mlflow(
+    tracking_uri: Optional[str] = None,
+    experiment_name: str = "BrainScan-YOLOv8-Detection",
+    fallback_db_path: Optional[str] = None,
+) -> str:
+    target_uri = tracking_uri or os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    active_uri = target_uri
+    try:
+        with urllib.request.urlopen(target_uri, timeout=2):
+            mlflow.set_tracking_uri(target_uri)
+    except Exception:
+        fallback = fallback_db_path or "sqlite:///mlflow.db"
+        mlflow.set_tracking_uri(fallback)
+        active_uri = fallback
+
+    mlflow.set_experiment(experiment_name)
+    return active_uri
+
