@@ -198,3 +198,118 @@ def brainscan_training_pipeline():
         import os
         from pathlib import Path
         import sys
+
+        sys.path.insert(0, "/opt/project")
+        logger = logging.getLogger("airflow.task")
+        logger.info(f"Executing classification exploratory data analysis for run '{run_tag}'...")
+
+        project_dir = Path("/opt/project")
+        data_base = project_dir / "data"
+        processed_dir = data_base / "dags" / run_tag / "processed"
+        if not processed_dir.exists():
+            raise FileNotFoundError(f"Run-isolated processed data not found: {processed_dir}")
+        reports_dir = project_dir / "reports" / "dags" / run_tag / "classifier"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+
+        from src.eda_visualization import pipeline as run_eda
+
+        summary = run_eda(
+            processed_dir=str(processed_dir),
+            dataset_dir=str(data_base / "Train"),
+            reports_dir=str(reports_dir),
+        )
+        logger.info(f"EDA completed. Reports generated: {summary.get('report_plots')}")
+        return {
+            "status": summary.get("status"),
+            "sample_counts": summary.get("sample_counts"),
+            "pairing_stats": summary.get("pairing_stats"),
+            "reports_dir": str(reports_dir),
+        }
+
+    @task.external_python(python=AIRFLOW_PYTHON, task_id="classification_training")
+    def classification_training_task(run_tag: str) -> Dict[str, object]:
+        import logging
+        import os
+        from pathlib import Path
+        import sys
+
+        sys.path.insert(0, "/opt/project")
+        logger = logging.getLogger("airflow.task")
+        logger.info(f"Starting InceptionV3 transfer learning and MLflow model tracking for run '{run_tag}'...")
+
+        project_dir = Path("/opt/project")
+        data_base = project_dir / "data"
+        processed_dir = data_base / "dags" / run_tag / "processed"
+        if not processed_dir.exists():
+            raise FileNotFoundError(f"Run-isolated processed data not found: {processed_dir}")
+        model_dir = project_dir / "model" / "dags" / run_tag / "classifier"
+        reports_dir = project_dir / "reports" / "dags" / run_tag / "classifier"
+        model_dir.mkdir(parents=True, exist_ok=True)
+        reports_dir.mkdir(parents=True, exist_ok=True)
+
+        from src.classification_training import pipeline as run_training
+
+        summary = run_training(
+            processed_dir=str(processed_dir),
+            model_dir=str(model_dir),
+            reports_dir=str(reports_dir),
+            tracking_uri=os.getenv("MLFLOW_TRACKING_URI"),
+            experiment_name=os.getenv("MLFLOW_EXPERIMENT_NAME", "BrainScanV2"),
+            require_gpu=True,
+        )
+        logger.info(f"Classification training finished. Registered runs: {len(summary.get('registered_runs', []))}")
+        return {
+            "status": summary.get("status"),
+            "gpus": summary.get("gpus"),
+            "runs_count": len(summary.get("registered_runs", [])),
+            "model_dir": str(model_dir),
+            "reports_dir": str(reports_dir),
+        }
+
+    @task.external_python(python=AIRFLOW_PYTHON, task_id="classification_evaluation")
+    def classification_evaluation_task(run_tag: str) -> Dict[str, object]:
+        import logging
+        import os
+        from pathlib import Path
+        import shutil
+        import sys
+
+        sys.path.insert(0, "/opt/project")
+        logger = logging.getLogger("airflow.task")
+        logger.info(f"Evaluating classification candidate checkpoints and selecting champion for run '{run_tag}'...")
+
+        project_dir = Path("/opt/project")
+        data_base = project_dir / "data"
+        processed_dir = data_base / "dags" / run_tag / "processed"
+        if not processed_dir.exists():
+            raise FileNotFoundError(f"Run-isolated processed data not found: {processed_dir}")
+        model_dir = project_dir / "model" / "dags" / run_tag / "classifier"
+        reports_dir = project_dir / "reports" / "dags" / run_tag / "classifier"
+        model_dir.mkdir(parents=True, exist_ok=True)
+        reports_dir.mkdir(parents=True, exist_ok=True)
+
+        from src.classification_evaluation import pipeline as run_evaluation
+
+        summary = run_evaluation(
+            processed_dir=str(processed_dir),
+            model_dir=str(model_dir),
+            reports_dir=str(reports_dir),
+            tracking_uri=os.getenv("MLFLOW_TRACKING_URI"),
+        )
+
+        champion_file = model_dir / "production" / "brainscan_inceptionv3_champion.keras"
+        meta_file = model_dir / "production" / "production_metadata.json"
+
+        logger.info(f"Champion selected: {summary.get('champion')} with version {summary.get('assigned_version')}")
+        return {
+            "status": summary.get("status"),
+            "champion": summary.get("champion"),
+            "champion_key": summary.get("champion_key"),
+            "champion_mlflow_name": summary.get("champion_mlflow_name"),
+            "assigned_version": summary.get("assigned_version"),
+            "champion_metrics": summary.get("champion_metrics"),
+            "model_dir": str(model_dir),
+            "reports_dir": str(reports_dir),
+            "champion_file": str(champion_file),
+            "meta_file": str(meta_file),
+        }
