@@ -89,3 +89,36 @@ def get_or_create_dag_run_tag(reports_base: Path, models_base: Path, data_base: 
     return tag
 
 
+def get_run_artifact_paths(run_tag: str) -> Dict[str, Path]:
+    paths = {
+        "reports_classifier": REPORTS_DIR / "dags" / run_tag / "classifier",
+        "reports_yolo": REPORTS_DIR / "dags" / run_tag / "yolo",
+        "model_classifier": MODEL_DIR / "dags" / run_tag / "classifier",
+        "model_classifier_production": MODEL_DIR / "dags" / run_tag / "classifier" / "production",
+        "model_yolo": MODEL_DIR / "dags" / run_tag / "yolo",
+        "data_classifier": DATA_DIR / "dags" / run_tag / "classifier",
+        "data_yolo": DATA_DIR / "dags" / run_tag / "yolo",
+        "data_processed": DATA_DIR / "dags" / run_tag / "processed",
+    }
+    for p in paths.values():
+        p.mkdir(parents=True, exist_ok=True)
+    return paths
+
+
+@dag(
+    dag_id="brainscan_training_pipeline",
+    description="BrainScan V2 Training Pipeline: InceptionV3 and YOLOv8 MLflow Production Workflows",
+    schedule="@daily",
+    start_date=datetime(2026, 10, 27),
+    catchup=True,
+    max_active_runs=1,
+    tags=["brainscan", "v2", "classification", "yolo", "mlflow", "production"],
+    default_args={
+        "owner": "Badr Eddine Slaoui",
+        "depends_on_past": False,
+        "email_on_failure": False,
+        "email_on_retry": False,
+        "retries": 1,
+        "retry_delay": timedelta(minutes=5),
+    },
+)
