@@ -122,3 +122,79 @@ def get_run_artifact_paths(run_tag: str) -> Dict[str, Path]:
         "retry_delay": timedelta(minutes=5),
     },
 )
+def brainscan_training_pipeline():
+
+    @task(task_id="initialize_pipeline_directories")
+    def init_run_directories_task() -> Dict[str, str]:
+        run_tag = get_or_create_dag_run_tag(REPORTS_DIR, MODEL_DIR, DATA_DIR)
+        paths = get_run_artifact_paths(run_tag)
+        logger.info(f"Initialized isolated artifact directory structure for '{run_tag}':")
+        logger.info(f"  Data Classifier: {paths['data_classifier']}")
+        logger.info(f"  Data YOLO: {paths['data_yolo']}")
+        logger.info(f"  Data Processed: {paths['data_processed']}")
+        logger.info(f"  Reports Classifier: {paths['reports_classifier']}")
+        logger.info(f"  Reports YOLO: {paths['reports_yolo']}")
+        logger.info(f"  Model Classifier: {paths['model_classifier']}")
+        logger.info(f"  Model YOLO: {paths['model_yolo']}")
+        return {
+            "run_tag": run_tag,
+            "data_classifier": str(paths["data_classifier"]),
+            "data_yolo": str(paths["data_yolo"]),
+            "data_processed": str(paths["data_processed"]),
+            "reports_classifier": str(paths["reports_classifier"]),
+            "reports_yolo": str(paths["reports_yolo"]),
+            "model_classifier": str(paths["model_classifier"]),
+            "model_yolo": str(paths["model_yolo"]),
+        }
+
+    @task.external_python(python=AIRFLOW_PYTHON, task_id="classification_data_preprocessing")
+    def classification_data_preprocessing_task(run_tag: str) -> Dict[str, object]:
+        import logging
+        import os
+        from pathlib import Path
+        import shutil
+        import sys
+
+        sys.path.insert(0, "/opt/project")
+        logger = logging.getLogger("airflow.task")
+        logger.info(f"Initiating classification dataset verification and preprocessing for run '{run_tag}'...")
+
+        project_dir = Path("/opt/project")
+        data_base = project_dir / "data"
+        raw_train_dir = data_base / "Train"
+        raw_val_dir = data_base / "Val"
+        run_data_classifier = data_base / "dags" / run_tag / "classifier"
+        staging_dir = run_data_classifier / "staged_splits"
+        processed_dir = data_base / "dags" / run_tag / "processed"
+        reports_dir = project_dir / "reports" / "dags" / run_tag / "classifier"
+        run_data_classifier.mkdir(parents=True, exist_ok=True)
+        processed_dir.mkdir(parents=True, exist_ok=True)
+        reports_dir.mkdir(parents=True, exist_ok=True)
+
+        from src.data_loading_preprocessing import pipeline as run_preprocessing
+
+        summary = run_preprocessing(
+            train_source_dir=str(raw_train_dir),
+            val_source_dir=str(raw_val_dir),
+            staging_dir=str(staging_dir),
+            processed_dir=str(processed_dir),
+            reports_dir=str(reports_dir),
+        )
+
+        logger.info(f"Preprocessing completed. Processed samples: {summary.get('tensors')}")
+        return {
+            "status": summary.get("status"),
+            "class_names": summary.get("class_names"),
+            "verified_count": summary.get("verified_count"),
+            "duplicates_removed": summary.get("duplicates_removed"),
+            "data_classifier_dir": str(run_data_classifier),
+            "data_processed_dir": str(processed_dir),
+            "reports_dir": str(reports_dir),
+        }
+
+    @task.external_python(python=AIRFLOW_PYTHON, task_id="classification_eda")
+    def classification_eda_task(run_tag: str) -> Dict[str, object]:
+        import logging
+        import os
+        from pathlib import Path
+        import sys
