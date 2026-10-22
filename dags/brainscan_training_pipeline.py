@@ -313,3 +313,103 @@ def brainscan_training_pipeline():
             "champion_file": str(champion_file),
             "meta_file": str(meta_file),
         }
+
+    @task.external_python(python=AIRFLOW_PYTHON, task_id="yolo_data_preparation")
+    def yolo_data_preparation_task(run_tag: str) -> Dict[str, object]:
+        import logging
+        import os
+        from pathlib import Path
+        import shutil
+        import sys
+
+        sys.path.insert(0, "/opt/project")
+        logger = logging.getLogger("airflow.task")
+        logger.info(f"Preparing and validating YOLOv8 formatted detection dataset for run '{run_tag}'...")
+
+        project_dir = Path("/opt/project")
+        data_base = project_dir / "data"
+        run_data_yolo = data_base / "dags" / run_tag / "yolo"
+        run_data_yolo.mkdir(parents=True, exist_ok=True)
+
+        from src.yolo_data_preparation import pipeline as run_yolo_prep
+
+        summary = run_yolo_prep(
+            train_source_dir=str(data_base / "Train"),
+            val_source_dir=str(data_base / "Val"),
+            dest_yolo_dir=str(run_data_yolo),
+        )
+
+        logger.info(f"YOLO data preparation completed for run '{run_tag}'. Staged pairs: {summary.get('staged_counts')}")
+        return {
+            "status": summary.get("status"),
+            "matched_count": summary.get("matched_count"),
+            "validated_count": summary.get("validated_count"),
+            "staged_counts": summary.get("staged_counts"),
+            "yaml_path": summary.get("yaml_path"),
+            "data_yolo_dir": str(run_data_yolo),
+        }
+
+    @task.external_python(python=AIRFLOW_PYTHON, task_id="yolo_model_training")
+    def yolo_model_training_task(run_tag: str) -> Dict[str, object]:
+        import logging
+        import os
+        from pathlib import Path
+        import shutil
+        import sys
+
+        sys.path.insert(0, "/opt/project")
+        logger = logging.getLogger("airflow.task")
+        logger.info(f"Training and evaluating YOLOv8 detector for run '{run_tag}'...")
+
+        project_dir = Path("/opt/project")
+        data_base = project_dir / "data"
+        run_data_yolo = data_base / "dags" / run_tag / "yolo"
+
+        if not (run_data_yolo / "data.yaml").exists() or not (run_data_yolo / "images" / "val").exists():
+            raise FileNotFoundError(
+                f"Run-isolated YOLO data not found at {run_data_yolo}. "
+                "Ensure yolo_data_preparation_task completed successfully before yolo_model_training_task."
+            )
+        yaml_path = run_data_yolo / "data.yaml" 
+
+        model_dir = project_dir / "model" / "dags" / run_tag / "yolo"
+        reports_dir = project_dir / "reports" / "dags" / run_tag / "yolo"
+        model_dir.mkdir(parents=True, exist_ok=True)
+        reports_dir.mkdir(parents=True, exist_ok=True)
+
+        from src.yolo_model_training import pipeline as run_yolo_training
+
+        summary = run_yolo_training(
+            data_yaml_path=str(yaml_path),
+            model_output_dir=str(model_dir),
+            reports_dir=str(reports_dir),
+            tracking_uri=os.getenv("MLFLOW_TRACKING_URI"),
+            experiment_name=os.getenv("MLFLOW_YOLO_EXPERIMENT_NAME", "BrainScan-YOLOv8-Detection"),
+            require_gpu=True,
+        )
+
+        yolo_best_file = model_dir / "best.pt"
+        yolo_meta_file = model_dir / "model_metadata.json"
+
+        registered_version = summary.get("registered_version")
+        registered_model_name = summary.get("registered_model_name")
+        logger.info(
+            f"YOLO candidate registered as version {registered_version} under '{registered_model_name}'. "
+            f"Candidate is retained in registry without automatic production promotion."
+        )
+        return {
+            "status": summary.get("status"),
+            "device": summary.get("device"),
+            "registered_model_name": registered_model_name,
+            "registered_version": registered_version,
+            "production_promoted": False,
+            "test_metrics": summary.get("test_metrics"),
+            "model_dir": str(model_dir),
+            "reports_dir": str(reports_dir),
+            "best_file": str(yolo_best_file),
+            "meta_file": str(yolo_meta_file),
+        }
+
+    @task.external_python(python=AIRFLOW_PYTHON, task_id="pipeline_summary_and_verification")
+    def pipeline_summary_task(
+        run_tag: str,
