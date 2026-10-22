@@ -413,3 +413,106 @@ def brainscan_training_pipeline():
     @task.external_python(python=AIRFLOW_PYTHON, task_id="pipeline_summary_and_verification")
     def pipeline_summary_task(
         run_tag: str,
+        classification_result: Dict[str, object],
+        yolo_result: Dict[str, object],
+    ) -> Dict[str, object]:
+        import logging
+        from pathlib import Path
+        import sys
+
+        sys.path.insert(0, "/opt/project")
+        logger = logging.getLogger("airflow.task")
+        logger.info(f"Verifying all pipeline artifacts and MLflow references for run '{run_tag}'...")
+
+        project_dir = Path("/opt/project")
+        data_classifier = project_dir / "data" / "dags" / run_tag / "classifier"
+        data_yolo = project_dir / "data" / "dags" / run_tag / "yolo"
+        data_processed = project_dir / "data" / "dags" / run_tag / "processed"
+        model_classifier = project_dir / "model" / "dags" / run_tag / "classifier"
+        model_yolo = project_dir / "model" / "dags" / run_tag / "yolo"
+        reports_classifier = project_dir / "reports" / "dags" / run_tag / "classifier"
+        reports_yolo = project_dir / "reports" / "dags" / run_tag / "yolo"
+        yolo_model_file = model_yolo / "best.pt"
+        yolo_meta_file = model_yolo / "model_metadata.json"
+
+        candidates_meta_file = model_classifier / "classification_candidates_metadata.json"
+        val_comparison_csv = reports_classifier / "validation_model_comparison_metrics.csv"
+
+        champion_model_file = model_classifier / "production" / "brainscan_inceptionv3_champion.keras"
+        classification_meta_file = model_classifier / "production" / "production_metadata.json"
+
+        cls_promoted = (
+            champion_model_file.exists()
+            or classification_result.get("status") == "success"
+            or classification_result.get("promotion_status") == "promoted"
+            or bool(classification_result.get("assigned_version"))
+        )
+
+        required_run_files = [
+            yolo_model_file,
+            yolo_meta_file,
+            candidates_meta_file,
+            val_comparison_csv,
+        ]
+
+        if cls_promoted:
+            required_run_files.extend([
+                champion_model_file,
+                classification_meta_file,
+            ])
+
+        missing_artifacts = [str(p) for p in required_run_files if not p.exists()]
+        if missing_artifacts:
+            error_msg = f"Pipeline verification failed for {run_tag}. Missing artifacts: {missing_artifacts}"
+            logger.error(error_msg)
+            raise FileNotFoundError(error_msg)
+
+        logger.info(f"Pipeline verification succeeded for '{run_tag}'. All run-isolated artifacts and global models are present.")
+        return {
+            "status": "success",
+            "run_tag": run_tag,
+            "classification_champion": classification_result.get("champion"),
+            "classification_champion_version": classification_result.get("assigned_version"),
+            "yolo_detector": yolo_result.get("registered_model_name"),
+            "yolo_detector_version": yolo_result.get("registered_version"),
+            "run_directories": {
+                "data_classifier": str(data_classifier),
+                "data_yolo": str(data_yolo),
+                "data_processed": str(data_processed),
+                "reports_classifier": str(reports_classifier),
+                "reports_yolo": str(reports_yolo),
+                "model_classifier": str(model_classifier),
+                "model_yolo": str(model_yolo),
+            },
+            "verified_artifacts": [str(p) for p in required_run_files],
+        }
+
+    init_step = init_run_directories_task()
+    run_tag_ref = init_step["run_tag"]
+
+    t1_class_prep = classification_data_preprocessing_task(run_tag=run_tag_ref)
+    t2_class_eda = classification_eda_task(run_tag=run_tag_ref)
+    t3_class_train = classification_training_task(run_tag=run_tag_ref)
+    t4_class_eval = classification_evaluation_task(run_tag=run_tag_ref)
+
+    t5_yolo_prep = yolo_data_preparation_task(run_tag=run_tag_ref)
+    t6_yolo_train = yolo_model_training_task(run_tag=run_tag_ref)
+
+    init_step >> t1_class_prep
+    init_step >> t5_yolo_prep
+
+    t1_class_prep >> t2_class_eda
+    t1_class_prep >> t3_class_train
+    t3_class_train >> t4_class_eval
+
+    t5_yolo_prep >> t6_yolo_train
+    t4_class_eval >> t6_yolo_train
+
+    t7_summary = pipeline_summary_task(
+        run_tag=run_tag_ref,
+        classification_result=t4_class_eval,
+        yolo_result=t6_yolo_train,
+    )
+
+
+pipeline_dag = brainscan_training_pipeline()
