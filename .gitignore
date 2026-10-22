@@ -139,3 +139,6 @@ model/*.weights.h5
 reports/**/weights/
 *.pt
 *.pth
+
+# Lock files
+*.lock
