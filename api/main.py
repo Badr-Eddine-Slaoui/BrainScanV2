@@ -251,3 +251,123 @@ def _find_run_isolated_metrics(
     return {}, {}, ""
 
 
+def _bootstrap_production_metadata_from_registry() -> Tuple[bool, str]:
+    model_name = os.getenv("MLFLOW_CLASSIFICATION_MODEL", "BrainScan_InceptionV3_FineTuning_BestLoss").strip()
+    alias = os.getenv("MLFLOW_CLASSIFICATION_ALIAS", "production").strip()
+    if not model_name:
+        return False, "cannot bootstrap production metadata: MLFLOW_CLASSIFICATION_MODEL is not set"
+
+    mlflow_reachable = False
+    try:
+        with urllib.request.urlopen(MLFLOW_TRACKING_URI, timeout=2):
+            mlflow_reachable = True
+    except Exception as exc:
+        return False, f"cannot bootstrap production metadata: MLflow server unreachable at {MLFLOW_TRACKING_URI} ({exc})"
+
+    if not mlflow_reachable:
+        return False, f"cannot bootstrap production metadata: MLflow server unreachable at {MLFLOW_TRACKING_URI}"
+
+    try:
+        client = MlflowClient(tracking_uri=MLFLOW_TRACKING_URI)
+        alias_ver_obj = client.get_model_version_by_alias(model_name, alias)
+        if not alias_ver_obj or not getattr(alias_ver_obj, "version", None):
+            return False, f"cannot bootstrap production metadata: no verified '{alias}' alias found for registered model '{model_name}'"
+
+        resolved_version = str(alias_ver_obj.version)
+        resolved_run_id = str(getattr(alias_ver_obj, "run_id", "") or "")
+        if not resolved_run_id:
+            return False, f"cannot bootstrap production metadata: model version {resolved_version} for '{model_name}' has no source run ID"
+
+        exact_ver_obj = client.get_model_version(model_name, resolved_version)
+        if not exact_ver_obj:
+            return False, f"cannot bootstrap production metadata: model version {resolved_version} for '{model_name}' could not be retrieved by version"
+
+        exact_version_str = str(getattr(exact_ver_obj, "version", "") or "")
+        exact_run_id_str = str(getattr(exact_ver_obj, "run_id", "") or "")
+        if exact_version_str != resolved_version or exact_run_id_str != resolved_run_id:
+            return False, f"cannot bootstrap production metadata: identity mismatch between alias resolution ({resolved_version}, {resolved_run_id}) and exact version query ({exact_version_str}, {exact_run_id_str})"
+
+        target_prod_dir = _get_target_production_dir()
+        authoritative_path = target_prod_dir / "production_metadata.json"
+        if authoritative_path.is_file():
+            try:
+                with open(str(authoritative_path), "r") as fh:
+                    existing = json.load(fh)
+                if _is_valid_production_metadata(existing):
+                    ex_mod = str(existing.get("mlflow_registered_model", ""))
+                    ex_ver = str(existing.get("mlflow_registered_version", ""))
+                    ex_run = str(existing.get("mlflow_run_id", ""))
+                    if ex_mod == model_name and ex_ver == resolved_version and ex_run == resolved_run_id:
+                        ex_sel = existing.get("selection_metrics") or {}
+                        ex_tst = existing.get("final_test_metrics") or {}
+                        metrics_complete = (
+                            "val_macro_f1" in ex_sel
+                            and "val_tumor_recall" in ex_sel
+                            and "test_macro_f1" in ex_tst
+                            and "test_tumor_recall" in ex_tst
+                        )
+                        if metrics_complete:
+                            return True, "authoritative metadata already consistent with verified registry identity"
+            except Exception:
+                pass
+
+        sel_metrics, final_metrics, artifact_source = _find_run_isolated_metrics(
+            model_name, resolved_version, resolved_run_id
+        )
+
+        run_metrics: Dict[str, Any] = {}
+        try:
+            run_obj = client.get_run(resolved_run_id)
+            if run_obj and hasattr(run_obj, "data") and hasattr(run_obj.data, "metrics"):
+                run_metrics = dict(run_obj.data.metrics)
+        except Exception:
+            pass
+
+        for k in ["val_loss", "val_accuracy", "val_macro_f1", "val_tumor_recall"]:
+            if (k not in sel_metrics or sel_metrics[k] is None) and k in run_metrics:
+                sel_metrics[k] = float(run_metrics[k])
+
+        for k in ["test_loss", "test_accuracy", "test_macro_precision", "test_macro_recall", "test_macro_f1", "test_tumor_recall"]:
+            if (k not in final_metrics or final_metrics[k] is None) and k in run_metrics:
+                final_metrics[k] = float(run_metrics[k])
+
+        metric_source = artifact_source if artifact_source else ("mlflow_run" if run_metrics else "none")
+
+        classes = load_class_names()
+        record = {
+            "architecture": "InceptionV3 (GoogLeNet V3)",
+            "input_resolution": [224, 224, 3],
+            "pixel_scaling": "[-1.0, 1.0] via InceptionV3 preprocess_input",
+            "class_mapping": {idx: cls_name for idx, cls_name in enumerate(classes)},
+            "classes": classes,
+            "mlflow_registered_model": model_name,
+            "mlflow_registered_version": int(resolved_version) if resolved_version.isdigit() else resolved_version,
+            "mlflow_run_id": resolved_run_id,
+            "production_alias": alias,
+            "selection_basis": "Validation set — Highest Macro F1, Highest Tumor Recall, Lowest Validation Loss",
+            "selection_metrics": sel_metrics,
+            "final_test_metrics": final_metrics,
+            "bootstrapped_from_registry": True,
+            "metric_source": metric_source,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+
+        target_prod_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = target_prod_dir / f".tmp_bootstrap_{os.getpid()}_{int(time.time()*1000)}.json"
+        try:
+            with open(str(temp_path), "w") as fh:
+                json.dump(record, fh, indent=2)
+            os.replace(str(temp_path), str(authoritative_path))
+        except Exception as exc:
+            if temp_path.exists():
+                try:
+                    temp_path.unlink()
+                except Exception:
+                    pass
+            return False, f"cannot bootstrap production metadata: failed writing metadata file atomically — {exc}"
+
+        return True, f"successfully bootstrapped authoritative production metadata for {model_name} v{resolved_version} from MLflow registry"
+    except Exception as exc:
+        return False, f"cannot bootstrap production metadata: unexpected error — {exc}"
+
+
