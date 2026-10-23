@@ -761,3 +761,90 @@ app.add_middleware(
 )
 
 
+class HealthResponse(BaseModel):
+    status: str
+    service_ready: bool
+    classification_loaded: bool
+    detection_loaded: bool
+    classification_source: str
+    detection_source: str
+    classes: List[str]
+    version: str
+
+
+class ClassificationResponse(BaseModel):
+    predicted_class: str
+    confidence: float
+    probabilities: Dict[str, float]
+    model_source: str
+
+
+class BoundingBox(BaseModel):
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+class DetectionItem(BaseModel):
+    class_id: int
+    class_name: str
+    confidence: float
+    bbox: BoundingBox
+
+
+class DetectionResponse(BaseModel):
+    num_detections: int
+    detections: List[DetectionItem]
+    annotated_image_base64: Optional[str] = None
+    model_source: str
+
+
+def validate_and_read_image(file: UploadFile, image_bytes: bytes) -> np.ndarray:
+    if not file.content_type or not file.content_type.startswith("image/"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file must be a valid image format (JPEG, PNG, BMP).",
+        )
+
+    if len(image_bytes) > 15 * 1024 * 1024:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail="Uploaded image exceeds 15 MB limit.",
+        )
+
+    try:
+        pil_img = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+        return np.array(pil_img, dtype=np.uint8)
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Corrupted or invalid image file: {e}",
+        )
+
+
+def annotate_detections_base64(img_rgb: np.ndarray, detections: List[DetectionItem]) -> str:
+    img_pil = Image.fromarray(img_rgb)
+    draw = ImageDraw.Draw(img_pil)
+
+    for det in detections:
+        box = det.bbox
+        color = CLASS_COLORS.get(det.class_name, DEFAULT_COLOR)
+        draw.rectangle([box.x1, box.y1, box.x2, box.y2], outline=color, width=3)
+
+        label_text = f"{det.class_name} {det.confidence * 100:.1f}%"
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 14)
+        except Exception:
+            font = ImageFont.load_default()
+
+        tw = draw.textlength(label_text, font=font)
+        th = 18
+        draw.rectangle([box.x1, max(box.y1 - th, 0), box.x1 + tw + 8, max(box.y1, th)], fill=color)
+        draw.text((box.x1 + 4, max(box.y1 - th + 2, 0)), label_text, fill="white", font=font)
+
+    buf = io.BytesIO()
+    img_pil.save(buf, format="JPEG", quality=90)
+    return base64.b64encode(buf.getvalue()).decode("utf-8")
+
+
