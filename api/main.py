@@ -848,3 +848,232 @@ def annotate_detections_base64(img_rgb: np.ndarray, detections: List[DetectionIt
     return base64.b64encode(buf.getvalue()).decode("utf-8")
 
 
+@app.get("/ready", tags=["Health"])
+def ready():
+    cls_loaded = app_state["classification_model"] is not None
+    det_loaded = app_state["detection_model"] is not None
+    if not cls_loaded or not det_loaded:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "ready": False,
+                "classification_loaded": cls_loaded,
+                "detection_loaded": det_loaded,
+                "classification_source": str(app_state["classification_source"]),
+                "detection_source": str(app_state["detection_source"]),
+            },
+        )
+    return {
+        "ready": True,
+        "classification_loaded": True,
+        "detection_loaded": True,
+        "classification_source": str(app_state["classification_source"]),
+        "detection_source": str(app_state["detection_source"]),
+    }
+
+
+@app.get("/health", response_model=HealthResponse, tags=["Health"])
+def health():
+    if app_state["classification_model"] is None or app_state["detection_model"] is None:
+        refresh_models_if_needed(force=False)
+
+    cls_loaded = app_state["classification_model"] is not None
+    det_loaded = app_state["detection_model"] is not None
+    service_ready = cls_loaded and det_loaded
+    status_str = "healthy" if service_ready else "degraded"
+
+    return HealthResponse(
+        status=status_str,
+        service_ready=service_ready,
+        classification_loaded=cls_loaded,
+        detection_loaded=det_loaded,
+        classification_source=str(app_state["classification_source"]),
+        detection_source=str(app_state["detection_source"]),
+        classes=app_state["class_names"],
+        version="2.0.0",
+    )
+
+
+@app.post("/models/reload", tags=["Management"])
+def reload_models():
+    return refresh_models_if_needed(force=True)
+
+
+@app.get("/model-info", tags=["Metadata"])
+def model_info():
+    meta = _read_production_metadata()
+    cls_status = app_state.get("classification_status", "unavailable")
+    det_status = app_state.get("detection_status", "unavailable")
+    cls_verified = (cls_status == "verified")
+    det_verified = (det_status == "verified")
+
+    cls_name = app_state.get("classification_model_name") or CLASSIFICATION_MODEL_NAME or (meta.get("mlflow_registered_model", "") if meta else "")
+    cls_ver = app_state.get("classification_version", "")
+    cls_run = app_state.get("classification_run_id", "")
+    cls_arch = meta.get("architecture", "InceptionV3 (GoogLeNet V3)") if meta else "InceptionV3 (GoogLeNet V3)"
+    sel_metrics = meta.get("selection_metrics", {}) if (meta and cls_verified) else {}
+    test_metrics = meta.get("final_test_metrics", {}) if (meta and cls_verified) else {}
+
+    cls_source_str = str(app_state["classification_source"])
+    det_source_str = str(app_state["detection_source"])
+
+    det_name = app_state.get("detection_model_name") or YOLO_MODEL_NAME
+    det_ver = app_state.get("detection_version", "")
+    det_run = app_state.get("detection_run_id", "")
+    det_input_size = app_state.get("detection_input_size")
+    det_hparams = app_state.get("detection_hyperparameters", {})
+
+    return {
+        "classification": {
+            "model_name": cls_name,
+            "alias": app_state.get("classification_alias") or CLASSIFICATION_MODEL_ALIAS,
+            "registered_version": cls_ver,
+            "source_run_id": cls_run,
+            "architecture": cls_arch,
+            "loaded": app_state["classification_model"] is not None,
+            "verification_status": cls_status,
+            "verified_metadata": cls_verified,
+            "source": cls_source_str,
+            "classes": app_state["class_names"],
+            "input_shape": [224, 224, 3],
+            "scaling": "[-1.0, 1.0] via InceptionV3 preprocess_input",
+            "selection_metrics": sel_metrics,
+            "test_metrics": test_metrics,
+        },
+        "detection": {
+            "model_name": det_name,
+            "alias": app_state.get("detection_alias") or YOLO_MODEL_ALIAS,
+            "registered_version": det_ver,
+            "source_run_id": det_run,
+            "architecture": "yolov8n",
+            "loaded": app_state["detection_model"] is not None,
+            "verification_status": det_status,
+            "verified_metadata": det_verified,
+            "source": det_source_str,
+            "classes": app_state["class_names"],
+            "input_size": det_input_size,
+            "hyperparameters": det_hparams,
+        },
+    }
+
+
+@app.post("/predict/classification", response_model=ClassificationResponse, tags=["Inference"])
+async def predict_classification(file: UploadFile = File(..., description="Brain MRI Image")):
+    if app_state["classification_model"] is None:
+        refresh_models_if_needed(force=False)
+    model = app_state["classification_model"]
+    if model is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Classification model is not loaded or available from MLflow registry. Use POST /models/reload after model training.",
+        )
+
+    image_bytes = await file.read()
+    img_rgb = validate_and_read_image(file, image_bytes)
+
+    try:
+        resized = cv2.resize(img_rgb, (224, 224), interpolation=cv2.INTER_AREA).astype(np.float32)
+        preprocessed = preprocess_input(resized)
+        batch = np.expand_dims(preprocessed, axis=0)
+
+        preds = model.predict(batch, verbose=0)
+        probs = preds[0]
+        predicted_idx = int(np.argmax(probs))
+
+        classes = app_state["class_names"]
+        predicted_class = classes[predicted_idx] if predicted_idx < len(classes) else f"class_{predicted_idx}"
+        confidence = float(probs[predicted_idx])
+
+        prob_dict = {
+            classes[i] if i < len(classes) else f"class_{i}": round(float(probs[i]), 6)
+            for i in range(len(probs))
+        }
+
+        return ClassificationResponse(
+            predicted_class=predicted_class,
+            confidence=round(confidence, 6),
+            probabilities=prob_dict,
+            model_source=str(app_state["classification_source"]),
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Inference error during classification: {e}",
+        )
+
+
+@app.post("/predict/detection", response_model=DetectionResponse, tags=["Inference"])
+async def predict_detection(
+    file: UploadFile = File(..., description="Brain MRI Image"),
+    conf_threshold: float = Query(0.25, ge=0.01, le=1.0, description="Detection confidence threshold"),
+):
+    if app_state["detection_model"] is None:
+        refresh_models_if_needed(force=False)
+    model = app_state["detection_model"]
+    if model is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Detection model is not loaded or available from MLflow registry. Use POST /models/reload after model training.",
+        )
+
+    image_bytes = await file.read()
+    img_rgb = validate_and_read_image(file, image_bytes)
+    classes = app_state["class_names"]
+
+    try:
+        import base64
+        import pandas as pd
+
+        b64_encoded = base64.b64encode(image_bytes).decode("utf-8")
+        pyfunc_input = pd.DataFrame({"image_base64": [b64_encoded]})
+
+        result_df = model.predict(pyfunc_input, params={"conf": conf_threshold})
+
+        detections: List[DetectionItem] = []
+        if isinstance(result_df, pd.DataFrame) and not result_df.empty:
+            for _, row in result_df.iterrows():
+                row_conf = round(float(row["confidence"]), 6)
+                if row_conf < conf_threshold:
+                    continue
+                cls_id = int(row["class_id"])
+                cls_name = str(row["class_name"])
+                detections.append(
+                    DetectionItem(
+                        class_id=cls_id,
+                        class_name=cls_name,
+                        confidence=row_conf,
+                        bbox=BoundingBox(
+                            x1=float(row["x1"]),
+                            y1=float(row["y1"]),
+                            x2=float(row["x2"]),
+                            y2=float(row["y2"]),
+                        ),
+                    )
+                )
+
+        annotated_b64 = annotate_detections_base64(img_rgb, detections)
+
+        return DetectionResponse(
+            num_detections=len(detections),
+            detections=detections,
+            annotated_image_base64=annotated_b64,
+            model_source=str(app_state["detection_source"]),
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Inference error during detection: {e}",
+        )
+
+
+@app.post("/classify", response_model=ClassificationResponse, include_in_schema=False)
+async def legacy_classify(file: UploadFile = File(...)):
+    return await predict_classification(file=file)
+
+
+@app.post("/detect", response_model=DetectionResponse, include_in_schema=False)
+async def legacy_detect(
+    file: UploadFile = File(...),
+    conf_threshold: float = Query(0.25, ge=0.01, le=1.0),
+):
+    return await predict_detection(file=file, conf_threshold=conf_threshold)
