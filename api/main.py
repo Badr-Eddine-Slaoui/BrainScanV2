@@ -504,3 +504,260 @@ def load_classification_model() -> Tuple[Optional[Any], str]:
     return None, "unavailable: MLflow is unreachable and local fallback is not enabled"
 
 
+def load_detection_model() -> Tuple[Optional[Any], str]:
+    if not YOLO_MODEL_NAME:
+        app_state["detection_model"] = None
+        app_state["detection_status"] = "unavailable"
+        app_state["detection_version"] = ""
+        app_state["detection_run_id"] = ""
+        app_state["detection_input_size"] = None
+        app_state["detection_hyperparameters"] = {}
+        return None, "unavailable: MLFLOW_YOLO_MODEL is not set"
+
+    mlflow_reachable = False
+    try:
+        with urllib.request.urlopen(MLFLOW_TRACKING_URI, timeout=2):
+            mlflow_reachable = True
+    except Exception:
+        pass
+
+    if mlflow_reachable:
+        try:
+            client = MlflowClient(tracking_uri=MLFLOW_TRACKING_URI)
+            ver_obj = client.get_model_version_by_alias(YOLO_MODEL_NAME, YOLO_MODEL_ALIAS)
+            if not ver_obj or not getattr(ver_obj, "version", None):
+                app_state["detection_model"] = None
+                app_state["detection_status"] = "alias_not_found"
+                app_state["detection_version"] = ""
+                app_state["detection_run_id"] = ""
+                app_state["detection_input_size"] = None
+                app_state["detection_hyperparameters"] = {}
+                return None, f"unavailable: no verified '{YOLO_MODEL_ALIAS}' alias found for '{YOLO_MODEL_NAME}' in MLflow registry"
+
+            verified_ver = str(ver_obj.version)
+            verified_run_id = str(getattr(ver_obj, "run_id", "") or "")
+
+            exact_ver_obj = client.get_model_version(YOLO_MODEL_NAME, verified_ver)
+            if not exact_ver_obj:
+                app_state["detection_model"] = None
+                app_state["detection_status"] = "identity_mismatch"
+                app_state["detection_version"] = ""
+                app_state["detection_run_id"] = ""
+                app_state["detection_input_size"] = None
+                app_state["detection_hyperparameters"] = {}
+                return None, f"unavailable: YOLO version {verified_ver} could not be retrieved by version"
+
+            exact_run_id = str(getattr(exact_ver_obj, "run_id", "") or "")
+            if exact_run_id != verified_run_id:
+                app_state["detection_model"] = None
+                app_state["detection_status"] = "identity_mismatch"
+                app_state["detection_version"] = ""
+                app_state["detection_run_id"] = ""
+                app_state["detection_input_size"] = None
+                app_state["detection_hyperparameters"] = {}
+                return None, f"unavailable: YOLO alias version run ID mismatch ({verified_run_id} vs {exact_run_id})"
+
+            import mlflow.pyfunc
+            mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+            exact_model_uri = f"models:/{YOLO_MODEL_NAME}/{verified_ver}"
+            model = mlflow.pyfunc.load_model(exact_model_uri)
+
+            det_input_size = None
+            det_hparams = {}
+            try:
+                run_data = client.get_run(verified_run_id).data
+                det_hparams = dict(run_data.params)
+                if "imgsz" in det_hparams:
+                    sz = int(det_hparams["imgsz"])
+                    det_input_size = [sz, sz, 3]
+            except Exception:
+                pass
+
+            app_state["detection_model"] = model
+            app_state["detection_status"] = "verified"
+            app_state["detection_version"] = verified_ver
+            app_state["detection_run_id"] = verified_run_id
+            app_state["detection_model_name"] = YOLO_MODEL_NAME
+            app_state["detection_alias"] = YOLO_MODEL_ALIAS
+            app_state["detection_input_size"] = det_input_size
+            app_state["detection_hyperparameters"] = det_hparams
+            return model, f"{exact_model_uri} (verified version {verified_ver}, run {verified_run_id})"
+        except Exception as exc:
+            app_state["detection_model"] = None
+            app_state["detection_status"] = "load_failed"
+            app_state["detection_version"] = ""
+            app_state["detection_run_id"] = ""
+            app_state["detection_input_size"] = None
+            app_state["detection_hyperparameters"] = {}
+            return None, f"unavailable: MLflow load failed for {YOLO_MODEL_NAME} v{verified_ver if 'verified_ver' in locals() else YOLO_MODEL_ALIAS} — {exc}"
+
+    enable_local_fallback = os.getenv("ENABLE_DETECTION_LOCAL_FALLBACK", "false").lower() == "true"
+    if enable_local_fallback:
+        _yolo_candidates = sorted(MODEL_DIR.rglob("yolo/model_metadata.json"), key=str, reverse=True)
+        _yolo_meta_path = _yolo_candidates[0] if _yolo_candidates else None
+        local_checkpoint = _yolo_meta_path.parent / "best.pt" if _yolo_meta_path else None
+        meta_file = _yolo_meta_path
+        if not meta_file or not meta_file.exists():
+            app_state["detection_model"] = None
+            app_state["detection_status"] = "unavailable"
+            app_state["detection_version"] = ""
+            app_state["detection_run_id"] = ""
+            app_state["detection_input_size"] = None
+            app_state["detection_hyperparameters"] = {}
+            return None, "unavailable: local checkpoint best.pt exists but model_metadata.json is missing"
+        try:
+            with open(str(meta_file), "r") as fh:
+                meta = json.load(fh)
+            if meta.get("architecture") != "yolov8n":
+                app_state["detection_model"] = None
+                app_state["detection_status"] = "unavailable"
+                app_state["detection_version"] = ""
+                app_state["detection_run_id"] = ""
+                app_state["detection_input_size"] = None
+                app_state["detection_hyperparameters"] = {}
+                return None, f"unavailable: local YOLO architecture mismatch ({meta.get('architecture')})"
+            if local_checkpoint and local_checkpoint.exists():
+                from ultralytics import YOLO
+                from src.yolo_model_training import YOLOv8BrainScanWrapper
+                wrapper = YOLOv8BrainScanWrapper()
+                wrapper.model = YOLO(str(local_checkpoint))
+                app_state["detection_model"] = wrapper
+                app_state["detection_status"] = "local_checkpoint"
+                app_state["detection_version"] = str(meta.get("mlflow_registered_version", "") or "")
+                app_state["detection_run_id"] = str(meta.get("mlflow_run_id", "") or "")
+                app_state["detection_model_name"] = str(meta.get("mlflow_registered_model", "") or YOLO_MODEL_NAME)
+                app_state["detection_alias"] = YOLO_MODEL_ALIAS
+                app_state["detection_input_size"] = meta.get("input_size")
+                app_state["detection_hyperparameters"] = meta.get("hyperparameters", {})
+                return wrapper, f"{local_checkpoint} (local checkpoint fallback)"
+        except Exception as exc:
+            app_state["detection_model"] = None
+            app_state["detection_status"] = "load_failed"
+            app_state["detection_version"] = ""
+            app_state["detection_run_id"] = ""
+            app_state["detection_input_size"] = None
+            app_state["detection_hyperparameters"] = {}
+            return None, f"unavailable: local YOLO load failed — {exc}"
+
+    app_state["detection_model"] = None
+    app_state["detection_status"] = "mlflow_unreachable" if not mlflow_reachable else "unavailable"
+    app_state["detection_version"] = ""
+    app_state["detection_run_id"] = ""
+    app_state["detection_input_size"] = None
+    app_state["detection_hyperparameters"] = {}
+    return None, "unavailable: MLflow is unreachable and local fallback is not enabled"
+
+
+def refresh_models_if_needed(force: bool = False) -> Dict[str, Any]:
+    now = time.time()
+    last_check = float(app_state.get("last_refresh_attempt", 0.0))
+    if not force and (now - last_check < 30.0):
+        return {
+            "status": "throttled",
+            "classification_loaded": app_state["classification_model"] is not None,
+            "detection_loaded": app_state["detection_model"] is not None,
+            "classification_source": str(app_state["classification_source"]),
+            "detection_source": str(app_state["detection_source"]),
+        }
+
+    app_state["last_refresh_attempt"] = now
+    app_state["class_names"] = load_class_names()
+
+    cls_attempted = app_state["classification_model"] is None or force
+    det_attempted = app_state["detection_model"] is None or force
+
+    cls_refresh_success = None
+    cls_refresh_error = None
+    if cls_attempted:
+        cls_model, cls_source = load_classification_model()
+        if cls_model is not None:
+            app_state["classification_model"] = cls_model
+            app_state["classification_source"] = cls_source
+            cls_refresh_success = True
+        else:
+            cls_refresh_success = False
+            cls_refresh_error = cls_source
+
+    det_refresh_success = None
+    det_refresh_error = None
+    if det_attempted:
+        det_model, det_source = load_detection_model()
+        if det_model is not None:
+            app_state["detection_model"] = det_model
+            app_state["detection_source"] = det_source
+            det_refresh_success = True
+        else:
+            det_refresh_success = False
+            det_refresh_error = det_source
+
+    if force:
+        if cls_refresh_success and det_refresh_success:
+            refresh_status = "refreshed"
+        elif not cls_refresh_success and not det_refresh_success:
+            refresh_status = "refresh_failed"
+        elif det_refresh_success and not cls_refresh_success:
+            refresh_status = "partial_success_detection_only"
+        elif cls_refresh_success and not det_refresh_success:
+            refresh_status = "partial_success_classification_only"
+        else:
+            refresh_status = "partial_refresh_failure"
+    else:
+        cls_ok = app_state["classification_model"] is not None
+        det_ok = app_state["detection_model"] is not None
+        refresh_status = "ready" if (cls_ok and det_ok) else "degraded"
+
+    result = {
+        "status": refresh_status,
+        "classification_loaded": app_state["classification_model"] is not None,
+        "detection_loaded": app_state["detection_model"] is not None,
+        "classification_status": app_state.get("classification_status", "unavailable"),
+        "detection_status": app_state.get("detection_status", "unavailable"),
+        "classification_source": str(app_state["classification_source"]),
+        "detection_source": str(app_state["detection_source"]),
+    }
+    if cls_attempted:
+        result["classification_refresh_success"] = cls_refresh_success
+        if cls_refresh_error:
+            result["classification_refresh_error"] = cls_refresh_error
+    if det_attempted:
+        result["detection_refresh_success"] = det_refresh_success
+        if det_refresh_error:
+            result["detection_refresh_error"] = det_refresh_error
+
+    return result
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    app_state["class_names"] = load_class_names()
+    cls_model, cls_source = load_classification_model()
+    app_state["classification_model"] = cls_model
+    app_state["classification_source"] = cls_source
+
+    det_model, det_source = load_detection_model()
+    app_state["detection_model"] = det_model
+    app_state["detection_source"] = det_source
+
+    yield
+
+    app_state["classification_model"] = None
+    app_state["detection_model"] = None
+
+
+app = FastAPI(
+    title="BrainScan V2 Diagnostic API",
+    description="Biomedical REST API for Brain Tumor Classification (InceptionV3) and Detection (YOLOv8)",
+    version="2.0.0",
+    docs_url="/docs",
+    redoc_url="/redoc",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
