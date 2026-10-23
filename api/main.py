@@ -371,3 +371,136 @@ def _bootstrap_production_metadata_from_registry() -> Tuple[bool, str]:
         return False, f"cannot bootstrap production metadata: unexpected error — {exc}"
 
 
+def _resolve_classification_model_name() -> str:
+    explicit = os.getenv("MLFLOW_CLASSIFICATION_MODEL", "").strip()
+    if explicit:
+        return explicit
+    meta = _read_production_metadata()
+    if _is_valid_production_metadata(meta):
+        return str(meta["mlflow_registered_model"])
+    return ""
+
+
+def load_classification_model() -> Tuple[Optional[Any], str]:
+    meta = _read_production_metadata()
+    if not _is_valid_production_metadata(meta):
+        bootstrapped, bootstrap_reason = _bootstrap_production_metadata_from_registry()
+        if bootstrapped:
+            meta = _read_production_metadata()
+        else:
+            app_state["classification_model"] = None
+            app_state["classification_status"] = "metadata_missing" if not meta else "metadata_invalid"
+            app_state["classification_version"] = ""
+            app_state["classification_run_id"] = ""
+            app_state["classification_model_name"] = os.getenv("MLFLOW_CLASSIFICATION_MODEL", CLASSIFICATION_MODEL_NAME)
+            app_state["classification_alias"] = CLASSIFICATION_MODEL_ALIAS
+            return None, f"unavailable: {bootstrap_reason}"
+
+    expected_model_name = str(meta["mlflow_registered_model"])
+    expected_version = str(meta["mlflow_registered_version"])
+    expected_run_id = str(meta["mlflow_run_id"])
+
+    explicit_model = os.getenv("MLFLOW_CLASSIFICATION_MODEL", "").strip()
+    if explicit_model and explicit_model != expected_model_name:
+        app_state["classification_model"] = None
+        app_state["classification_status"] = "model_name_mismatch"
+        app_state["classification_version"] = ""
+        app_state["classification_run_id"] = ""
+        app_state["classification_model_name"] = explicit_model
+        app_state["classification_alias"] = CLASSIFICATION_MODEL_ALIAS
+        return None, f"unavailable: environment variable MLFLOW_CLASSIFICATION_MODEL='{explicit_model}' does not match authoritative production metadata model '{expected_model_name}'"
+
+    mlflow_reachable = False
+    try:
+        with urllib.request.urlopen(MLFLOW_TRACKING_URI, timeout=2):
+            mlflow_reachable = True
+    except Exception:
+        pass
+
+    if mlflow_reachable:
+        try:
+            client = MlflowClient(tracking_uri=MLFLOW_TRACKING_URI)
+            version_obj = client.get_model_version_by_alias(expected_model_name, CLASSIFICATION_MODEL_ALIAS)
+            if not version_obj or not getattr(version_obj, "version", None):
+                app_state["classification_model"] = None
+                app_state["classification_status"] = "alias_not_found"
+                app_state["classification_version"] = ""
+                app_state["classification_run_id"] = ""
+                app_state["classification_model_name"] = expected_model_name
+                app_state["classification_alias"] = CLASSIFICATION_MODEL_ALIAS
+                return None, f"unavailable: no verified '{CLASSIFICATION_MODEL_ALIAS}' alias found for '{expected_model_name}' in MLflow registry"
+
+            actual_version = str(version_obj.version)
+            actual_run_id = str(getattr(version_obj, "run_id", "") or "")
+
+            if actual_version != expected_version:
+                app_state["classification_model"] = None
+                app_state["classification_status"] = "identity_mismatch"
+                app_state["classification_version"] = ""
+                app_state["classification_run_id"] = ""
+                return None, f"unavailable: model identity mismatch: alias '{CLASSIFICATION_MODEL_ALIAS}' points to version '{actual_version}', but authoritative production metadata specifies version '{expected_version}'"
+
+            if actual_run_id != expected_run_id:
+                app_state["classification_model"] = None
+                app_state["classification_status"] = "identity_mismatch"
+                app_state["classification_version"] = ""
+                app_state["classification_run_id"] = ""
+                return None, f"unavailable: model identity mismatch: alias '{CLASSIFICATION_MODEL_ALIAS}' version '{actual_version}' has source run ID '{actual_run_id}', but authoritative production metadata specifies run ID '{expected_run_id}'"
+
+            import mlflow.tensorflow
+            mlflow.set_tracking_uri(MLFLOW_TRACKING_URI)
+            exact_model_uri = f"models:/{expected_model_name}/{actual_version}"
+            model = mlflow.tensorflow.load_model(exact_model_uri)
+            app_state["classification_model"] = model
+            app_state["classification_status"] = "verified"
+            app_state["classification_version"] = actual_version
+            app_state["classification_run_id"] = actual_run_id
+            app_state["classification_model_name"] = expected_model_name
+            app_state["classification_alias"] = CLASSIFICATION_MODEL_ALIAS
+            return model, f"{exact_model_uri} (verified version {actual_version}, run {actual_run_id})"
+        except Exception as exc:
+            app_state["classification_model"] = None
+            app_state["classification_status"] = "load_failed"
+            app_state["classification_version"] = ""
+            app_state["classification_run_id"] = ""
+            return None, f"unavailable: MLflow load failed for {expected_model_name} v{expected_version} — {exc}"
+
+    enable_local_fallback = os.getenv("ENABLE_CLASSIFICATION_LOCAL_FALLBACK", "false").lower() == "true"
+    if enable_local_fallback:
+        candidate_paths = []
+        for base in [MODEL_DIR / "dags", MODEL_DIR / "notebooks"]:
+            if base.exists():
+                for p in sorted(base.rglob("production/brainscan_inceptionv3_champion.keras"), key=lambda x: x.stat().st_mtime, reverse=True):
+                    candidate_paths.append(p)
+
+        for champion_path in candidate_paths:
+            if champion_path.exists():
+                try:
+                    model = tf.keras.models.load_model(str(champion_path), compile=False)
+                    app_state["classification_model"] = model
+                    app_state["classification_status"] = "local_checkpoint"
+                    app_state["classification_version"] = expected_version
+                    app_state["classification_run_id"] = expected_run_id
+                    app_state["classification_model_name"] = expected_model_name
+                    app_state["classification_alias"] = CLASSIFICATION_MODEL_ALIAS
+                    return model, f"{champion_path} (local checkpoint fallback)"
+                except Exception as exc:
+                    app_state["classification_model"] = None
+                    app_state["classification_status"] = "load_failed"
+                    app_state["classification_version"] = ""
+                    app_state["classification_run_id"] = ""
+                    return None, f"unavailable: local champion load failed for {champion_path} — {exc}"
+
+        app_state["classification_model"] = None
+        app_state["classification_status"] = "unavailable"
+        app_state["classification_version"] = ""
+        app_state["classification_run_id"] = ""
+        return None, "unavailable: local champion checkpoint file not found"
+
+    app_state["classification_model"] = None
+    app_state["classification_status"] = "mlflow_unreachable" if not mlflow_reachable else "unavailable"
+    app_state["classification_version"] = ""
+    app_state["classification_run_id"] = ""
+    return None, "unavailable: MLflow is unreachable and local fallback is not enabled"
+
+
