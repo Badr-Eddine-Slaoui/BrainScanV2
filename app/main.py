@@ -539,3 +539,202 @@ if nav_option == "🌐 System Overview & Architecture":
     """, unsafe_allow_html=True)
 
 
+elif nav_option == "🔬 Classifier Insights & Metrics":
+    st.markdown("""
+    <div class="section-header">
+      <h2>InceptionV3 Classifier Insights &amp; Metrics</h2>
+      <p>Verified production identity, comparative validation champion selection, and independent test metrics</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    model_info_data = fetch_model_info()
+    cls_api_info = model_info_data.get("classification", {}) if model_info_data else {}
+    cls_status = cls_api_info.get("verification_status") or ("verified" if cls_api_info.get("verified_metadata") else ("local_checkpoint" if cls_api_info.get("loaded") else "unavailable"))
+    cls_verified = (cls_status == "verified")
+    cls_loaded = cls_api_info.get("loaded", False)
+
+    if cls_verified:
+        col_id1, col_id2, col_id3, col_id4 = st.columns(4)
+        with col_id1:
+            st.caption("Registered Model")
+            st.markdown(f"**{cls_api_info.get('model_name', 'InceptionV3')}**")
+        with col_id2:
+            st.caption("Production Version")
+            st.markdown(f"**Version {cls_api_info.get('registered_version', 'N/A')}**")
+        with col_id3:
+            st.caption("MLflow Source Run ID")
+            st.markdown(f"`{cls_api_info.get('source_run_id', 'N/A')[:16]}...`")
+        with col_id4:
+            st.caption("Production Alias")
+            st.markdown(f"<span class='status-badge-online'>@{cls_api_info.get('alias', 'production')}</span>", unsafe_allow_html=True)
+    elif cls_loaded:
+        st.info("Serving from local checkpoint fallback. MLflow production alias is not verified.")
+        col_id1, col_id2, col_id3, col_id4 = st.columns(4)
+        with col_id1:
+            st.caption("Registered Model")
+            st.markdown(f"**{cls_api_info.get('model_name', 'InceptionV3')}**")
+        with col_id2:
+            st.caption("Local Checkpoint Version")
+            st.markdown(f"**Version {cls_api_info.get('registered_version', 'N/A')}**")
+        with col_id3:
+            st.caption("Source Run ID")
+            st.markdown(f"`{cls_api_info.get('source_run_id', 'N/A')[:16]}...`")
+        with col_id4:
+            st.caption("Status")
+            st.markdown("<span class='status-badge-degraded'>Local Mode</span>", unsafe_allow_html=True)
+    else:
+        st.warning("No verified production classifier is currently serving. The model is unavailable or authoritative production metadata is missing or incomplete.")
+        col_id1, col_id2, col_id3, col_id4 = st.columns(4)
+        with col_id1:
+            st.caption("Target Model")
+            st.markdown(f"**{cls_api_info.get('model_name') or os.getenv('MLFLOW_CLASSIFICATION_MODEL', 'BrainScan_InceptionV3_FineTuning_BestLoss')}**")
+        with col_id2:
+            st.caption("Production Version")
+            st.markdown("**N/A**")
+        with col_id3:
+            st.caption("MLflow Source Run ID")
+            st.markdown("`N/A`")
+        with col_id4:
+            st.caption("Production Alias")
+            st.markdown("<span class='status-badge-offline'>@production (Unverified)</span>", unsafe_allow_html=True)
+
+    st.markdown("#### 🎯 Validation Champion Selection Metrics")
+    st.caption("Evaluated on Validation Split &bull; Selection basis: Highest Macro F1 &rarr; Highest Tumor Recall &rarr; Lowest Val Loss")
+
+    val_m = cls_api_info.get("selection_metrics", {}) if cls_verified else {}
+    if cls_verified and val_m.get("val_macro_f1") is None:
+        cls_meta = load_json_artifact("model/**/production", "production_metadata.json")
+        if cls_meta and cls_meta.get("selection_metrics"):
+            c_sel = cls_meta.get("selection_metrics", {})
+            val_m = {**c_sel, **val_m}
+            if c_sel.get("val_macro_f1") is not None:
+                val_m["val_macro_f1"] = c_sel["val_macro_f1"]
+            if c_sel.get("val_tumor_recall") is not None:
+                val_m["val_tumor_recall"] = c_sel["val_tumor_recall"]
+    m_col1, m_col2, m_col3, m_col4 = st.columns(4)
+    with m_col1:
+        val_f1_raw = val_m.get("val_macro_f1")
+        val_f1_str = f"{val_f1_raw*100:.2f}%" if val_f1_raw is not None else "N/A"
+        st.markdown(f"""
+        <div class="metric-card">
+          <div class="metric-label">Val Macro F1</div>
+          <div class="metric-value">{val_f1_str}</div>
+          <div class="metric-sub">Primary Criterion</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with m_col2:
+        val_rec_raw = val_m.get("val_tumor_recall")
+        val_rec_str = f"{val_rec_raw*100:.2f}%" if val_rec_raw is not None else "N/A"
+        st.markdown(f"""
+        <div class="metric-card">
+          <div class="metric-label">Val Tumor Recall</div>
+          <div class="metric-value">{val_rec_str}</div>
+          <div class="metric-sub">Secondary Criterion</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with m_col3:
+        val_loss_raw = val_m.get("val_loss")
+        val_loss_str = f"{val_loss_raw:.4f}" if val_loss_raw is not None else "N/A"
+        st.markdown(f"""
+        <div class="metric-card">
+          <div class="metric-label">Val Loss</div>
+          <div class="metric-value">{val_loss_str}</div>
+          <div class="metric-sub">Tertiary Criterion</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with m_col4:
+        val_acc_raw = val_m.get("val_accuracy")
+        val_acc_str = f"{val_acc_raw*100:.2f}%" if val_acc_raw is not None else "N/A"
+        st.markdown(f"""
+        <div class="metric-card">
+          <div class="metric-label">Val Accuracy</div>
+          <div class="metric-value">{val_acc_str}</div>
+          <div class="metric-sub">Validation Set</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<br/>", unsafe_allow_html=True)
+    st.markdown("#### 🧪 Independent Test Generalization Metrics")
+    st.caption("Evaluated on Held-out Test Set &bull; Never seen during training or checkpoint selection")
+
+    test_m = cls_api_info.get("test_metrics", {}) if cls_verified else {}
+    if cls_verified and (not test_m or test_m.get("test_macro_f1") is None):
+        cls_meta = load_json_artifact("model/**/production", "production_metadata.json")
+        if cls_meta and cls_meta.get("final_test_metrics"):
+            test_m = cls_meta.get("final_test_metrics", {})
+    t_col1, t_col2, t_col3, t_col4 = st.columns(4)
+    with t_col1:
+        t_f1_raw = test_m.get("test_macro_f1")
+        t_f1_str = f"{t_f1_raw*100:.2f}%" if t_f1_raw is not None else "N/A"
+        st.markdown(f"""
+        <div class="metric-card">
+          <div class="metric-label">Test Macro F1</div>
+          <div class="metric-value">{t_f1_str}</div>
+          <div class="metric-sub">Generalization</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with t_col2:
+        t_rec_raw = test_m.get("test_tumor_recall")
+        t_rec_str = f"{t_rec_raw*100:.2f}%" if t_rec_raw is not None else "N/A"
+        st.markdown(f"""
+        <div class="metric-card">
+          <div class="metric-label">Test Tumor Recall</div>
+          <div class="metric-value">{t_rec_str}</div>
+          <div class="metric-sub">Clinical Safety</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with t_col3:
+        t_acc_raw = test_m.get("test_accuracy")
+        t_acc_str = f"{t_acc_raw*100:.2f}%" if t_acc_raw is not None else "N/A"
+        st.markdown(f"""
+        <div class="metric-card">
+          <div class="metric-label">Test Accuracy</div>
+          <div class="metric-value">{t_acc_str}</div>
+          <div class="metric-sub">Overall Accuracy</div>
+        </div>
+        """, unsafe_allow_html=True)
+    with t_col4:
+        t_loss_raw = test_m.get("test_loss")
+        t_loss_str = f"{t_loss_raw:.4f}" if t_loss_raw is not None else "N/A"
+        st.markdown(f"""
+        <div class="metric-card">
+          <div class="metric-label">Test Loss</div>
+          <div class="metric-value">{t_loss_str}</div>
+          <div class="metric-sub">Cross-Entropy</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("<br/>", unsafe_allow_html=True)
+    st.markdown("#### 📊 Candidate Model Comparison on Validation Set")
+
+    comparison_data = load_csv_artifact("reports/**/classifier", "validation_model_comparison_metrics.csv")
+    if comparison_data:
+        st.table(comparison_data)
+    else:
+        st.info("Validation comparison table not found in reports.")
+
+    st.markdown("<br/>", unsafe_allow_html=True)
+    st.markdown("#### 🖼 Evaluation Visualizations &amp; Learning Dynamics")
+
+    conf_matrix_img = find_artifact_file("reports/**/classifier", "champion_test_confusion_matrix.png")
+    if not conf_matrix_img:
+        conf_matrix_img = find_artifact_file("reports/**/classifier", "validation_comparative_confusion_matrices.png")
+
+    curves_img = find_artifact_file("reports/**/classifier", "learning_curves_all_phases.png")
+    if not curves_img:
+        curves_img = find_artifact_file("reports/**/classifier", "learning_curves_fine_tuning.png")
+
+    col_img1, col_img2 = st.columns(2)
+    with col_img1:
+        if conf_matrix_img:
+            st.image(str(conf_matrix_img), caption="Test Set Confusion Matrix", use_container_width=True)
+        else:
+            st.info("Confusion matrix image not available in current reports.")
+
+    with col_img2:
+        if curves_img:
+            st.image(str(curves_img), caption="Classifier Learning Curves Across Phases", use_container_width=True)
+        else:
+            st.info("Learning curves artifact not available in current reports.")
+
+
