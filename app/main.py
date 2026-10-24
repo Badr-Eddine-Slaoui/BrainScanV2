@@ -854,3 +854,236 @@ elif nav_option == "📍 YOLOv8 Detection Insights":
             st.image(str(val_sample_img), caption="Sample Ground-Truth vs Prediction Batch", use_container_width=True)
 
 
+elif nav_option == "🧠 Scan Classification (Inference)":
+    st.markdown("""
+    <div class="section-header">
+      <h2>Scan Classification Workflow</h2>
+      <p>Upload a brain MRI scan for automated pathology classification using InceptionV3 Deep Learning</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("""
+    <div class="info-banner">
+      <strong>Clinical Protocol:</strong> Upload an axial or coronal brain MRI scan (JPEG, PNG, or BMP format).
+      The InceptionV3 model will evaluate the structural features and predict tumor pathology along with a full class probability spectrum.
+    </div>
+    """, unsafe_allow_html=True)
+
+    col_c_left, col_c_right = st.columns([1, 1], gap="large")
+
+    with col_c_left:
+        st.markdown("### 📤 Upload Brain MRI Scan")
+        uploaded_classify = st.file_uploader(
+            "Select MRI image file:",
+            type=["jpg", "jpeg", "png", "bmp"],
+            key="classify_uploader",
+        )
+
+        if uploaded_classify:
+            pil_img = Image.open(uploaded_classify).convert("RGB")
+            st.image(pil_img, caption=f"Scan: {uploaded_classify.name}", use_container_width=True)
+            w, h = pil_img.size
+            st.caption(f"Image Resolution: {w} &times; {h} pixels &bull; RGB channels")
+
+            btn_col1, btn_col2 = st.columns([2, 1])
+            with btn_col1:
+                run_cls = st.button("🔬 Classify MRI Scan", type="primary", use_container_width=True)
+            with btn_col2:
+                if st.button("Clear Results", use_container_width=True):
+                    if "cls_result" in st.session_state:
+                        del st.session_state["cls_result"]
+                    st.rerun()
+
+            if run_cls:
+                with st.spinner("Analyzing brain scan with InceptionV3 neural network..."):
+                    img_bytes = uploaded_classify.getvalue()
+                    st.session_state["cls_result"] = call_predict_classification(img_bytes, uploaded_classify.name)
+        else:
+            st.info("Upload an axial or coronal brain MRI image to begin diagnosis.")
+
+    with col_c_right:
+        st.markdown("### 📋 Diagnostic Results")
+        cls_result = st.session_state.get("cls_result")
+
+        if cls_result:
+            if "error" in cls_result:
+                st.error(cls_result["error"])
+            else:
+                pred_class = cls_result.get("predicted_class", "Unknown")
+                conf_val = float(cls_result.get("confidence", 0.0))
+                probs = cls_result.get("probabilities", {})
+                card_color = CLASS_COLORS.get(pred_class, DEFAULT_COLOR)
+                source_run = cls_result.get("verified_source_run_id", "")
+                version_str = cls_result.get("verified_model_version", "")
+
+                st.markdown(f"""
+                <div class="result-card" style="border-left-color: {card_color};">
+                  <div style="color: {card_color}; font-size: 0.82rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1px;">
+                    Predicted Pathology
+                  </div>
+                  <div style="color: #f8fafc; font-size: 2.2rem; font-weight: 800; margin: 4px 0;">
+                    {pred_class}
+                  </div>
+                  <div style="color: #94a3b8; font-size: 1.05rem; margin-top: 4px;">
+                    Diagnostic Confidence: <strong style="color: #38bdf8;">{conf_val * 100:.2f}%</strong>
+                  </div>
+                </div>
+                """, unsafe_allow_html=True)
+
+                if version_str or source_run:
+                    st.caption(f"Verified Model Version: {version_str} &bull; Run ID: {source_run[:12]}...")
+
+                st.markdown("#### Probability Spectrum Across Classes")
+                for c_name, p_val in sorted(probs.items(), key=lambda item: -item[1]):
+                    bar_color = CLASS_COLORS.get(c_name, DEFAULT_COLOR)
+                    pct = p_val * 100.0
+                    st.write(f"**{c_name}**: {pct:.2f}%")
+                    st.progress(min(max(p_val, 0.0), 1.0))
+        else:
+            st.markdown("""
+            <div class="card-panel" style="text-align: center; padding: 40px 20px;">
+              <div style="font-size: 2.5rem; margin-bottom: 10px;">🧠</div>
+              <div style="color: #94a3b8; font-size: 1rem;">Awaiting scan upload and classification</div>
+              <div style="color: #64748b; font-size: 0.85rem; margin-top: 6px;">Results will appear here upon completion</div>
+            </div>
+            """, unsafe_allow_html=True)
+
+
+elif nav_option == "🎯 Tumor Detection & Localization (Inference)":
+    st.markdown("""
+    <div class="section-header">
+      <h2>Tumor Detection &amp; Localization Workflow</h2>
+      <p>Spatial lesion localization and bounding box regression using YOLOv8 with real-time confidence thresholding</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    st.markdown("""
+    <div class="info-banner">
+      <strong>Clinical Protocol:</strong> Adjust the confidence threshold &tau; and upload a brain MRI scan.
+      YOLOv8 executes inference using the active threshold to detect lesion boundaries and compute oriented bounding boxes.
+    </div>
+    """, unsafe_allow_html=True)
+
+    col_th1, col_th2 = st.columns([3, 1])
+    with col_th1:
+        conf_slider = st.slider(
+            "Detection Confidence Threshold (&tau;)",
+            min_value=0.05,
+            max_value=0.95,
+            value=0.70,
+            step=0.05,
+            key="yolo_conf_slider",
+        )
+    with col_th2:
+        st.markdown(f"""
+        <div style="margin-top: 28px;">
+          <span class="threshold-badge">Selected &tau; = {conf_slider:.2f}</span>
+        </div>
+        """, unsafe_allow_html=True)
+
+    col_d_left, col_d_right = st.columns([1, 1], gap="large")
+
+    with col_d_left:
+        st.markdown("### 📤 Upload MRI Scan for Localization")
+        uploaded_detect = st.file_uploader(
+            "Select MRI image file for detection:",
+            type=["jpg", "jpeg", "png", "bmp"],
+            key="detect_uploader",
+        )
+
+        if uploaded_detect:
+            pil_det_orig = Image.open(uploaded_detect).convert("RGB")
+            st.image(pil_det_orig, caption=f"Original: {uploaded_detect.name}", use_container_width=True)
+            w, h = pil_det_orig.size
+            st.caption(f"Image Resolution: {w} &times; {h} pixels &bull; RGB channels")
+
+            btn_dcol1, btn_dcol2 = st.columns([2, 1])
+            with btn_dcol1:
+                run_det = st.button("📍 Detect & Localize Tumors", type="primary", use_container_width=True)
+            with btn_dcol2:
+                if st.button("Clear Detection Results", use_container_width=True):
+                    if "det_result" in st.session_state:
+                        del st.session_state["det_result"]
+                    st.rerun()
+
+            if run_det:
+                with st.spinner(f"Running YOLOv8 tumor localization at threshold &tau;={conf_slider:.2f}..."):
+                    det_bytes = uploaded_detect.getvalue()
+                    st.session_state["det_result"] = call_predict_detection(
+                        det_bytes,
+                        uploaded_detect.name,
+                        conf_threshold=conf_slider,
+                    )
+        else:
+            st.info("Upload a brain MRI scan on the left to run YOLOv8 tumor detection.")
+
+    with col_d_right:
+        st.markdown("### 🎯 Detection &amp; Localization Output")
+        det_result = st.session_state.get("det_result")
+
+        if det_result:
+            if "error" in det_result:
+                st.error(det_result["error"])
+            else:
+                num_det = int(det_result.get("num_detections", 0))
+                conf_applied = float(det_result.get("confidence_threshold_applied", conf_slider))
+                annotated_b64 = det_result.get("annotated_image_base64")
+
+                col_det_m1, col_det_m2 = st.columns(2)
+                with col_det_m1:
+                    st.markdown(f"""
+                    <div class="metric-card">
+                      <div class="metric-label">Detected Lesions</div>
+                      <div class="metric-value">{num_det}</div>
+                      <div class="metric-sub">{"Tumor Detected" if num_det == 1 else "Tumors Detected"}</div>
+                    </div>
+                    """, unsafe_allow_html=True)
+                with col_det_m2:
+                    st.markdown(f"""
+                    <div class="metric-card">
+                      <div class="metric-label">Threshold Applied</div>
+                      <div class="metric-value">&tau; = {conf_applied:.2f}</div>
+                      <div class="metric-sub">Server-Side Verified</div>
+                    </div>
+                    """, unsafe_allow_html=True)
+
+                st.markdown("<br/>", unsafe_allow_html=True)
+
+                if annotated_b64:
+                    raw_img_bytes = base64.b64decode(annotated_b64)
+                    annotated_pil = Image.open(io.BytesIO(raw_img_bytes))
+                    st.image(annotated_pil, caption=f"YOLOv8 Annotated Bounding Boxes (&tau; &ge; {conf_applied:.2f})", use_container_width=True)
+
+                if num_det > 0:
+                    st.markdown("#### 📐 Structured Lesion Coordinates")
+                    for idx, d in enumerate(det_result.get("detections", []), start=1):
+                        cls_name = d.get("class_name", "Unknown")
+                        det_conf = float(d.get("confidence", 0.0))
+                        bbox = d.get("bbox", {})
+                        tag_color = CLASS_COLORS.get(cls_name, DEFAULT_COLOR)
+                        x1 = bbox.get("x1", 0.0)
+                        y1 = bbox.get("y1", 0.0)
+                        x2 = bbox.get("x2", 0.0)
+                        y2 = bbox.get("y2", 0.0)
+
+                        st.markdown(f"""
+                        <div class="detection-item" style="border-left-color: {tag_color};">
+                          <div style="display:flex; justify-content:space-between; align-items:center;">
+                            <strong style="color: {tag_color}; font-size: 1.05rem;">Lesion #{idx}: {cls_name}</strong>
+                            <span style="color: #38bdf8; font-weight: 700; font-size: 0.95rem;">Conf: {det_conf*100:.1f}%</span>
+                          </div>
+                          <div style="color: #94a3b8; font-size: 0.85rem; margin-top: 4px;">
+                            Bounding Box: [x1: {x1}, y1: {y1}] &rarr; [x2: {x2}, y2: {y2}]
+                          </div>
+                        </div>
+                        """, unsafe_allow_html=True)
+                else:
+                    st.success(f"No tumor lesions detected at the selected confidence threshold (&tau; &ge; {conf_applied:.2f}). If a subtle lesion is suspected, try lowering the confidence threshold slider.")
+        else:
+            st.markdown("""
+            <div class="card-panel" style="text-align: center; padding: 40px 20px;">
+              <div style="font-size: 2.5rem; margin-bottom: 10px;">📍</div>
+              <div style="color: #94a3b8; font-size: 1rem;">Awaiting scan upload and tumor detection</div>
+              <div style="color: #64748b; font-size: 0.85rem; margin-top: 6px;">Bounding box localization results will appear here</div>
+            </div>
+            """, unsafe_allow_html=True)
