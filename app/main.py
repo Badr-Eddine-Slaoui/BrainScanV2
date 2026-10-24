@@ -297,3 +297,84 @@ def load_csv_artifact(base_pattern: str, filename: str) -> Optional[List[Dict[st
     return None
 
 
+def check_api_health() -> Optional[Dict[str, Any]]:
+    try:
+        resp = requests.get(f"{API_URL}/health", timeout=4)
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        pass
+    return None
+
+
+def check_api_ready() -> bool:
+    try:
+        resp = requests.get(f"{API_URL}/ready", timeout=4)
+        return resp.status_code == 200
+    except Exception:
+        return False
+
+
+def fetch_model_info() -> Optional[Dict[str, Any]]:
+    try:
+        resp = requests.get(f"{API_URL}/model-info", timeout=4)
+        if resp.status_code == 200:
+            return resp.json()
+    except Exception:
+        pass
+    return None
+
+
+def call_reload_models() -> Dict[str, Any]:
+    try:
+        resp = requests.post(f"{API_URL}/models/reload", timeout=20)
+        if resp.status_code == 200:
+            return resp.json()
+        error_detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type") == "application/json" else resp.text
+        return {"error": f"Reload HTTP {resp.status_code}: {error_detail}"}
+    except Exception as e:
+        return {"error": f"Failed to connect to reload endpoint: {e}"}
+
+
+def call_predict_classification(image_bytes: bytes, filename: str) -> Dict[str, Any]:
+    try:
+        url = f"{API_URL}/predict/classification"
+        files = {"file": (filename, image_bytes, "image/jpeg")}
+        resp = requests.post(url, files=files, timeout=REQUEST_TIMEOUT)
+        if resp.status_code == 200:
+            return resp.json()
+        error_detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type") == "application/json" else resp.text
+        return {"error": f"API {resp.status_code}: {error_detail}"}
+    except requests.exceptions.Timeout:
+        return {"error": "Classification request timed out after 30 seconds."}
+    except requests.exceptions.ConnectionError:
+        return {"error": f"Failed to connect to FastAPI at {API_URL}. Ensure service is running."}
+    except Exception as e:
+        return {"error": f"Request error: {e}"}
+
+
+def call_predict_detection(image_bytes: bytes, filename: str, conf_threshold: float = 0.70) -> Dict[str, Any]:
+    try:
+        url = f"{API_URL}/predict/detection"
+        files = {"file": (filename, image_bytes, "image/jpeg")}
+        params = {"conf_threshold": float(conf_threshold)}
+        resp = requests.post(url, files=files, params=params, timeout=REQUEST_TIMEOUT)
+        if resp.status_code == 200:
+            return resp.json()
+        error_detail = resp.json().get("detail", resp.text) if resp.headers.get("content-type") == "application/json" else resp.text
+        return {"error": f"API {resp.status_code}: {error_detail}"}
+    except requests.exceptions.Timeout:
+        return {"error": "Detection request timed out after 30 seconds."}
+    except requests.exceptions.ConnectionError:
+        return {"error": f"Failed to connect to FastAPI at {API_URL}. Ensure service is running."}
+    except Exception as e:
+        return {"error": f"Request error: {e}"}
+
+
+st.markdown("""
+<div class="brand-header">
+  <h1>🧠 BrainScan V2 — Clinical AI Platform</h1>
+  <p>Production Medical Imaging Intelligence Suite &bull; Dual-Engine Deep Learning for Brain Tumor Classification &amp; Localization</p>
+</div>
+""", unsafe_allow_html=True)
+
