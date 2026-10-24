@@ -738,3 +738,119 @@ elif nav_option == "🔬 Classifier Insights & Metrics":
             st.info("Learning curves artifact not available in current reports.")
 
 
+elif nav_option == "📍 YOLOv8 Detection Insights":
+    st.markdown("""
+    <div class="section-header">
+      <h2>YOLOv8 Detection Insights &amp; Metrics</h2>
+      <p>Tumor boundary regression metrics, precision-recall trade-offs, and training artifacts</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    model_info_data = fetch_model_info()
+    det_api_info = model_info_data.get("detection", {}) if model_info_data else {}
+    det_loaded = det_api_info.get("loaded", False)
+    det_status = det_api_info.get("verification_status") or ("verified" if det_api_info.get("verified_metadata") else ("local_checkpoint" if det_loaded else "unavailable"))
+    det_verified = (det_status == "verified")
+
+    det_model_name = det_api_info.get("model_name") or "BrainScan_YOLOv8_Detection"
+    det_ver = det_api_info.get("registered_version") or ""
+    det_ver_str = f"Version {det_ver}" if det_ver else "N/A"
+    det_run_id = det_api_info.get("source_run_id") or ""
+    det_run_str = f"`{det_run_id[:16]}...`" if det_run_id else "`N/A`"
+    det_arch = det_api_info.get("architecture") or "yolov8n"
+    det_input_size = det_api_info.get("input_size")
+    det_input_size_str = f"{det_input_size} px" if det_input_size else "N/A"
+
+    if not det_loaded:
+        st.warning("YOLOv8 detection model is currently not loaded or available from MLflow registry.")
+
+    y_col1, y_col2, y_col3, y_col4 = st.columns(4)
+    with y_col1:
+        st.caption("Model Architecture")
+        st.markdown(f"**{det_arch} (Ultralytics)**")
+    with y_col2:
+        st.caption("Registered Model")
+        st.markdown(f"**{det_model_name}**")
+    with y_col3:
+        st.caption("Serving Version")
+        st.markdown(f"**{det_ver_str}**")
+    with y_col4:
+        st.caption("Input Dimensions")
+        st.markdown(f"**{det_input_size_str}**")
+
+    st.markdown("#### 🎯 Held-out Test Set Detection Metrics")
+    st.caption("Training run evaluation metrics from reports artifact (IoU = 0.50, mAP [0.50:0.95])")
+
+    yolo_metrics = load_json_artifact("reports/**/yolo", "yolo_test_metrics.json")
+
+    if yolo_metrics:
+        ym_col1, ym_col2, ym_col3, ym_col4 = st.columns(4)
+        with ym_col1:
+            map50_raw = yolo_metrics.get("test_mAP50") or yolo_metrics.get("test_map50")
+            map50_str = f"{map50_raw*100:.2f}%" if map50_raw is not None else "N/A"
+            st.markdown(f"""
+            <div class="metric-card">
+              <div class="metric-label">mAP @ 0.50</div>
+              <div class="metric-value">{map50_str}</div>
+              <div class="metric-sub">Mean Avg Precision</div>
+            </div>
+            """, unsafe_allow_html=True)
+        with ym_col2:
+            map5095_raw = yolo_metrics.get("test_mAP50_95") or yolo_metrics.get("test_map50_95")
+            map5095_str = f"{map5095_raw*100:.2f}%" if map5095_raw is not None else "N/A"
+            st.markdown(f"""
+            <div class="metric-card">
+              <div class="metric-label">mAP @ [0.50:0.95]</div>
+              <div class="metric-value">{map5095_str}</div>
+              <div class="metric-sub">COCO Primary Metric</div>
+            </div>
+            """, unsafe_allow_html=True)
+        with ym_col3:
+            prec_raw = yolo_metrics.get("test_precision")
+            prec_str = f"{prec_raw*100:.2f}%" if prec_raw is not None else "N/A"
+            st.markdown(f"""
+            <div class="metric-card">
+              <div class="metric-label">Precision</div>
+              <div class="metric-value">{prec_str}</div>
+              <div class="metric-sub">Box Precision</div>
+            </div>
+            """, unsafe_allow_html=True)
+        with ym_col4:
+            rec_raw = yolo_metrics.get("test_recall")
+            rec_str = f"{rec_raw*100:.2f}%" if rec_raw is not None else "N/A"
+            st.markdown(f"""
+            <div class="metric-card">
+              <div class="metric-label">Recall</div>
+              <div class="metric-value">{rec_str}</div>
+              <div class="metric-sub">Lesion Coverage</div>
+            </div>
+            """, unsafe_allow_html=True)
+    else:
+        st.info("YOLO test metrics file not found. Values will be displayed once pipeline evaluation has executed.")
+
+    st.markdown("<br/>", unsafe_allow_html=True)
+    st.markdown("#### 📈 Detection Precision-Recall Curves &amp; Training Reports")
+
+    pr_img = find_artifact_file("reports/**/yolo", "BoxPR_curve.png")
+    f1_img = find_artifact_file("reports/**/yolo", "BoxF1_curve.png")
+    cm_img = find_artifact_file("reports/**/yolo", "confusion_matrix_normalized.png")
+    val_sample_img = find_artifact_file("reports/**/yolo", "val_batch0_pred.jpg")
+
+    col_yimg1, col_yimg2 = st.columns(2)
+    with col_yimg1:
+        if pr_img:
+            st.image(str(pr_img), caption="Box Precision-Recall Curve", use_container_width=True)
+        else:
+            st.info("Precision-Recall curve not available.")
+        if cm_img:
+            st.image(str(cm_img), caption="Normalized Confusion Matrix (Detections vs Background)", use_container_width=True)
+
+    with col_yimg2:
+        if f1_img:
+            st.image(str(f1_img), caption="Box F1-Confidence Curve", use_container_width=True)
+        else:
+            st.info("F1 curve not available.")
+        if val_sample_img:
+            st.image(str(val_sample_img), caption="Sample Ground-Truth vs Prediction Batch", use_container_width=True)
+
+
