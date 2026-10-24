@@ -378,3 +378,164 @@ st.markdown("""
 </div>
 """, unsafe_allow_html=True)
 
+with st.sidebar:
+    st.markdown("### 🧭 Platform Navigation")
+    nav_option = st.radio(
+        "Select Clinical Workspace Area:",
+        [
+            "🌐 System Overview & Architecture",
+            "🔬 Classifier Insights & Metrics",
+            "📍 YOLOv8 Detection Insights",
+            "🧠 Scan Classification (Inference)",
+            "🎯 Tumor Detection & Localization (Inference)",
+        ],
+        index=0,
+        key="nav_selection",
+    )
+
+    st.markdown("---")
+    st.markdown("### 🖥 System Status")
+    health_data = check_api_health()
+    is_ready = check_api_ready()
+
+    if health_data and is_ready and health_data.get("service_ready"):
+        st.markdown('<span class="status-badge-online">● Ready &bull; Serving Models</span>', unsafe_allow_html=True)
+    elif health_data:
+        cls_ok = health_data.get("classification_loaded", False)
+        det_ok = health_data.get("detection_loaded", False)
+        if det_ok and not cls_ok:
+            st.markdown('<span class="status-badge-degraded">▲ Degraded &bull; Classifier Unavailable</span>', unsafe_allow_html=True)
+        elif cls_ok and not det_ok:
+            st.markdown('<span class="status-badge-degraded">▲ Degraded &bull; Detector Unavailable</span>', unsafe_allow_html=True)
+        else:
+            st.markdown('<span class="status-badge-degraded">▲ Degraded &bull; Models Unavailable</span>', unsafe_allow_html=True)
+    else:
+        st.markdown('<span class="status-badge-offline">■ Offline &bull; API Unreachable</span>', unsafe_allow_html=True)
+
+    st.caption(f"Gateway: `{API_URL}`")
+
+    if st.button("🔄 Reload Models", use_container_width=True):
+        with st.spinner("Refreshing model registry state..."):
+            reload_res = call_reload_models()
+        if "error" in reload_res:
+            st.error(reload_res["error"])
+        elif reload_res.get("status") == "refreshed":
+            st.success("Models successfully reloaded.")
+            st.rerun()
+        elif reload_res.get("status") == "partial_success_detection_only":
+            cls_err = reload_res.get("classification_refresh_error", "")
+            err_msg = cls_err or "Classifier unavailable"
+            st.warning(f"Reload incomplete: {err_msg}")
+        elif reload_res.get("status") == "partial_success_classification_only":
+            det_err = reload_res.get("detection_refresh_error", "")
+            err_msg = det_err or "Detector unavailable"
+            st.warning(f"Reload incomplete: {err_msg}")
+        else:
+            cls_err = reload_res.get("classification_refresh_error", "")
+            det_err = reload_res.get("detection_refresh_error", "")
+            err_msg = cls_err or det_err or "Unknown model refresh issue"
+            st.warning(f"Reload incomplete: {err_msg}")
+
+    st.markdown("---")
+    st.markdown("### 🏷 Diagnostic Classes")
+    for c_name, hex_c in CLASS_COLORS.items():
+        st.markdown(f"<span style='color:{hex_c};font-weight:600;'>■ {c_name}</span>", unsafe_allow_html=True)
+
+
+if nav_option == "🌐 System Overview & Architecture":
+    st.markdown("""
+    <div class="section-header">
+      <h2>System Overview &amp; Architecture</h2>
+      <p>Real-time status monitoring, architectural foundations, and MLflow registry governance for BrainScan V2</p>
+    </div>
+    """, unsafe_allow_html=True)
+
+    model_info_data = fetch_model_info()
+    cls_api_info = model_info_data.get("classification", {}) if model_info_data else {}
+    det_api_info = model_info_data.get("detection", {}) if model_info_data else {}
+
+    col_stat1, col_stat2, col_stat3 = st.columns(3)
+
+    with col_stat1:
+        st.markdown("""
+        <div class="metric-card">
+          <div class="metric-label">FastAPI Service Gateway</div>
+        """, unsafe_allow_html=True)
+        if health_data and is_ready and health_data.get("service_ready"):
+            st.markdown('<div class="metric-value" style="color:#10b981;">Online</div><div class="metric-sub">HTTP 200 &bull; Ready</div>', unsafe_allow_html=True)
+        elif health_data:
+            st.markdown('<div class="metric-value" style="color:#10b981;">Online</div><div class="metric-sub">HTTP 200 &bull; Backend Degraded</div>', unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="metric-value" style="color:#ef4444;">Offline</div><div class="metric-sub">Connection Refused</div>', unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with col_stat2:
+        st.markdown("""
+        <div class="metric-card">
+          <div class="metric-label">InceptionV3 Classification Engine</div>
+        """, unsafe_allow_html=True)
+        cls_status = cls_api_info.get("verification_status") or ("verified" if cls_api_info.get("verified_metadata") else ("local_checkpoint" if cls_api_info.get("loaded") else "unavailable"))
+        if cls_status == "verified":
+            st.markdown('<div class="metric-value" style="color:#10b981;">Verified</div><div class="metric-sub">MLflow Production Alias</div>', unsafe_allow_html=True)
+        elif cls_status == "local_checkpoint":
+            st.markdown('<div class="metric-value" style="color:#f59e0b;">Loaded</div><div class="metric-sub">Local Checkpoint Mode</div>', unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="metric-value" style="color:#ef4444;">Unavailable</div><div class="metric-sub">Model Not Serving</div>', unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    with col_stat3:
+        st.markdown("""
+        <div class="metric-card">
+          <div class="metric-label">YOLOv8 Detection Engine</div>
+        """, unsafe_allow_html=True)
+        det_status = det_api_info.get("verification_status") or ("verified" if det_api_info.get("verified_metadata") else ("local_checkpoint" if det_api_info.get("loaded") else "unavailable"))
+        if det_status == "verified":
+            st.markdown('<div class="metric-value" style="color:#10b981;">Active</div><div class="metric-sub">MLflow Production Alias</div>', unsafe_allow_html=True)
+        elif det_status == "local_checkpoint":
+            st.markdown('<div class="metric-value" style="color:#f59e0b;">Active (Local)</div><div class="metric-sub">Local Checkpoint Mode</div>', unsafe_allow_html=True)
+        else:
+            st.markdown('<div class="metric-value" style="color:#ef4444;">Unavailable</div><div class="metric-sub">Model Not Serving</div>', unsafe_allow_html=True)
+        st.markdown("</div>", unsafe_allow_html=True)
+
+    st.markdown("<br/>", unsafe_allow_html=True)
+
+    col_arch1, col_arch2 = st.columns(2)
+
+    with col_arch1:
+        st.markdown("""
+        <div class="card-panel">
+          <h3 style="color:#38bdf8;margin-top:0;">🔬 InceptionV3 Pathology Classifier</h3>
+          <p style="color:#94a3b8;font-size:0.92rem;line-height:1.6;">
+            <strong>Objective:</strong> Categorize whole brain MRI scans into four mutual diagnostic classes (Glioma, Meningioma, No Tumor, Pituitary).<br/>
+            <strong>Architecture:</strong> Deep Transfer Learning with pre-trained GoogLeNet InceptionV3 backbone, factorized symmetric and asymmetric 7x7 convolutions, Global Average Pooling, dropout regularization, and Dense 4-unit softmax head.<br/>
+            <strong>Input Format:</strong> 224 &times; 224 &times; 3 RGB tensor scaled to [-1.0, 1.0].<br/>
+            <strong>Selection Logic:</strong> Strict 3-tier validation hierarchy: Max Macro F1 &rarr; Max Tumor Recall &rarr; Min Validation Loss.
+          </p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with col_arch2:
+        st.markdown("""
+        <div class="card-panel">
+          <h3 style="color:#38bdf8;margin-top:0;">📍 YOLOv8 Lesion Localization</h3>
+          <p style="color:#94a3b8;font-size:0.92rem;line-height:1.6;">
+            <strong>Objective:</strong> Detect tumor boundaries and pinpoint exact anatomical coordinates with oriented bounding boxes.<br/>
+            <strong>Architecture:</strong> Single-stage YOLOv8 Nano convolutional network featuring a CSPDarknet53 backbone, PANet neck, and anchor-free decoupled head for regression and classification.<br/>
+            <strong>Input Format:</strong> 244 &times; 244 &times; 3 RGB tensor.<br/>
+            <strong>Inference Parameter:</strong> Tunable confidence threshold &tau; applied during inference for filtering false proposals.
+          </p>
+        </div>
+        """, unsafe_allow_html=True)
+
+    st.markdown("""
+    <div class="card-panel">
+      <h3 style="color:#f8fafc;margin-top:0;">📋 End-to-End MLOps Pipeline &amp; Model Governance</h3>
+      <p style="color:#94a3b8;font-size:0.92rem;line-height:1.6;">
+        BrainScan V2 enforces rigorous production model integrity. Every registered model version is mapped directly to its exact source MLflow run ID.
+        Champion models are selected based on validation performance, verified against the registry, tagged with the <code>production</code> and <code>Champion</code> aliases, and validated prior to serving.
+        FastAPI verifies the production metadata against active aliases and refuses to serve mismatched versions.
+      </p>
+    </div>
+    """, unsafe_allow_html=True)
+
+
