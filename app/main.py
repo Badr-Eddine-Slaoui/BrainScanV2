@@ -204,3 +204,96 @@ section[data-testid="stSidebar"] {
 """, unsafe_allow_html=True)
 
 
+def find_artifact_file(base_pattern: str, filename: str) -> Optional[Path]:
+    search_roots = [
+        Path.cwd().resolve(),
+        Path(__file__).resolve().parent.parent,
+        Path("/opt/project"),
+    ]
+    for root in search_roots:
+        if not root.exists():
+            continue
+        try:
+            matches = sorted(root.glob(base_pattern), key=lambda p: str(p), reverse=True)
+            for m in matches:
+                # Direct file match
+                if m.is_file() and m.name == filename:
+                    return m
+                if m.is_dir():
+                    # Direct child
+                    candidate = m / filename
+                    if candidate.is_file():
+                        return candidate
+                    # Recurse into subdirectories (e.g. yolov8n_test_eval/BoxPR_curve.png)
+                    sub_matches = sorted(m.glob(f"**/{filename}"), key=lambda p: str(p), reverse=True)
+                    if sub_matches:
+                        return sub_matches[0]
+        except Exception:
+            continue
+    return None
+
+
+def load_json_artifact(base_pattern: str, filename: str) -> Optional[Dict[str, Any]]:
+    path = find_artifact_file(base_pattern, filename)
+    if path and path.is_file():
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+    return None
+
+
+def load_yolo_metadata() -> Optional[Dict[str, Any]]:
+    search_roots = [
+        Path.cwd().resolve(),
+        Path(__file__).resolve().parent.parent,
+        Path("/opt/project"),
+    ]
+    all_candidates = []
+    for root in search_roots:
+        if not root.exists():
+            continue
+        try:
+            for m in root.glob("model/**/yolo"):
+                candidate = m / "model_metadata.json"
+                if candidate.is_file():
+                    all_candidates.append(candidate)
+        except Exception:
+            continue
+
+    registered_candidates = []
+    unregistered_candidates = []
+    for p in all_candidates:
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            ver = data.get("mlflow_registered_version")
+            model_name = data.get("mlflow_registered_model")
+            if ver is not None and str(ver).strip() not in ("", "null", "None") and model_name:
+                registered_candidates.append((str(p), data))
+            else:
+                unregistered_candidates.append((str(p), data))
+        except Exception:
+            continue
+
+    registered_candidates.sort(key=lambda x: x[0], reverse=True)
+    unregistered_candidates.sort(key=lambda x: x[0], reverse=True)
+
+    ordered = registered_candidates + unregistered_candidates
+    if ordered:
+        return ordered[0][1]
+    return None
+
+
+def load_csv_artifact(base_pattern: str, filename: str) -> Optional[List[Dict[str, str]]]:
+    path = find_artifact_file(base_pattern, filename)
+    if path and path.is_file():
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                return list(reader)
+        except Exception:
+            return None
+    return None
+
+
