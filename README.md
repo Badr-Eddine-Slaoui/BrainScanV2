@@ -254,7 +254,7 @@ API_URL=http://localhost:8000
 ## 9. Model Architectures & Performance Metrics
 
 ### InceptionV3 Classification Champion
-- **Backbone**: Pretrained ImageNet InceptionV3 (input shape `[244, 244, 3]`).
+- **Backbone**: Pretrained ImageNet InceptionV3 (input shape `[224, 224, 3]`).
 - **Classification Head**: `GlobalAveragePooling2D` -> `Dropout(0.4)` -> `Dense(256, activation='relu')` -> `Dense(4, activation='softmax')`.
 - **Training Strategy**: Two-phase transfer learning with Adam optimizer and class weights.
 - **Held-out Test Split Performance**:
@@ -346,3 +346,10 @@ To ensure reproducibility across autonomous DAG runs and interactive research no
 This project is released under the **MIT License**. See [LICENSE](LICENSE) for details.
 
 Developed for research and educational advancement in Moroccan MedTech. Datasets utilized are credited to open-access clinical neuro-imaging repositories (Kaggle Brain Tumor MRI Dataset, Br35H).
+
+## Engineering skills and validation
+
+- InceptionV3 transfer learning, training callbacks and class weighting.
+- Ultralytics object detection and MLflow PyFunc model packaging.
+- The application manifest pins TensorFlow CPU 2.20.0 and MLflow 3.17.1. GPU training needs a compatible separate environment.
+- Experimental metrics do not establish clinical validity; independent external validation and patient-level leakage checks are necessary.
